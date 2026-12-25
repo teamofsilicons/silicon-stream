@@ -1,10 +1,11 @@
 "use client";
 
 /**
- * One room on the Streams page, live, drawn as Silicon Accounts draws a Silicon's card (its parts/silicon-card.tsx): a
- * picture on a soft wash of the room's own colours (its signal, or the latest image sent) over a short strip with its
- * name, who is in it, and the latest frame.
+ * One room on the Streams page, live while it is on screen, drawn as Silicon Accounts draws a Silicon's card (its
+ * parts/silicon-card.tsx): a picture on a soft wash of the room's own colours (its signal, or the latest image sent)
+ * over a short strip with its name, who is in it, and the latest frame.
  */
+import { useRef } from "react";
 import { Badge } from "@teamofsilicons/silicon-ui/badge";
 import { AppLink } from "@/components/shell/navigate";
 import { useStreams } from "@/components/shell/app-shell";
@@ -12,7 +13,7 @@ import { appConfig } from "@/lib/app.config";
 import { oneLine } from "@/lib/stream/frames";
 import type { LiveRoom } from "@/lib/stream/live";
 import { memberCount, trackCount, type Room } from "@/lib/stream/types";
-import { useLiveRoom } from "@/lib/stream/use-live";
+import { useLiveRoom, useOnScreen } from "@/lib/stream/use-live";
 import { IdentityLabel } from "./people";
 import { roomColours, Signal } from "./signal";
 import styles from "./home.module.css";
@@ -32,16 +33,10 @@ export function roomState(live: LiveRoom | null): { key: "live" | "quiet" | "awa
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
-export function RoomCard({ room, watch }: { room: Room; watch: boolean }) {
-  return watch ? <WatchedCard room={room} /> : <Card room={room} live={null} />;
-}
-
-function WatchedCard({ room }: { room: Room }) {
-  return <Card room={room} live={useLiveRoom(room.id)} />;
-}
-
-function Card({ room, live }: { room: Room; live: LiveRoom | null }) {
+export function RoomCard({ room }: { room: Room }) {
   const { account, orgs } = useStreams();
+  const card = useRef<HTMLAnchorElement>(null);
+  const live = useLiveRoom(room.id, useOnScreen(card));
   const state = roomState(live);
   const others = live?.state === "live" ? live.members.length : memberCount(room.live);
   const tracks = live?.state === "live" ? live.tracks.length : trackCount(room.live);
@@ -49,7 +44,7 @@ function Card({ room, live }: { room: Room; live: LiveRoom | null }) {
   const latest = live?.items.at(-1);
   const yours = !room.organization && room.owner.uuid === account.uuid;
   return (
-    <AppLink href={`${appConfig.home}/${room.id}`} data-sq="clip" className={styles.card} style={roomColours(room.id)}>
+    <AppLink ref={card} href={`${appConfig.home}/${room.id}`} data-sq="clip" className={styles.card} style={roomColours(room.id)}>
       <span className={styles.art}>
         {latest?.shown.kind === "image" ? (
           // eslint-disable-next-line @next/next/no-img-element -- a frame's bytes as an object URL

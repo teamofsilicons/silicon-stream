@@ -40,7 +40,8 @@ reconnects). The token is for the `silicon-stream` app only and lasts 30 minutes
 this site and to `STREAM_API_URL` only.
 
 Every watched room is one WebSocket session shared by its card and its page (`lib/stream/live.ts`),
-batched to one render per animation frame. The home watches the 24 busiest rooms. Watching a room makes you a
+batched to one render per animation frame. The home connects the cards on screen and lets go of
+them when they scroll away or the tab is hidden; an open room page stays connected. Watching a room makes you a
 visible member of it; nothing is stored, so a page shows what happens from the moment it opened.
 
 ## What keeps it fast

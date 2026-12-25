@@ -103,7 +103,7 @@ export class RoomSession {
         this.binary(new Uint8Array(event.data as ArrayBuffer));
       }
     };
-    ws.onclose = event => {
+    ws.onclose = () => {
       if (this.ws !== ws) return;
       this.ws = null;
       this.session = null;
@@ -113,10 +113,6 @@ export class RoomSession {
       this.tracks.clear();
       if (this.stopped) return this.events.state?.("closed");
       if (this.finalReason) return this.events.state?.("closed", this.finalReason);
-      if (event.code === 4000 && event.reason === "unauthorized" && this.unauthorizedOnce) {
-        this.finalReason = "unauthorized";
-        return this.events.state?.("closed", "unauthorized");
-      }
       this.retry();
     };
   }
@@ -183,6 +179,8 @@ export class RoomSession {
       case "kicked": {
         const reason = String(m.reason ?? "kicked");
         if (FINAL.has(reason)) this.finalReason = reason;
+        // One more try, with a new token; refused again before a welcome, it is final.
+        if (reason === "unauthorized" && this.unauthorizedOnce) this.finalReason = reason;
         if (reason === "unauthorized") this.unauthorizedOnce = true;
         break;
       }
