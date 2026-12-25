@@ -1,0 +1,129 @@
+# Deploying the Silicon Stream server
+
+The relay runs at <https://api.stream.teamofsilicons.com> (HTTPS API and WebSocket on TCP 443, QUIC on
+UDP 443). The website, stream.teamofsilicons.com, is a separate Vercel project (`web/`); this
+directory is only the server. The verification records (`verification-*.json`) name account resources, so
+they stay on the deploying machine and out of Git.
+
+## Pieces
+
+- **One host**: CloudFormation stack `silicon-stream-production` (`stack.json`), region
+  **us-west-2**: an on-demand t4g.micro (Ubuntu 24.04
+  ARM64, encrypted 16 GiB gp3 root volume kept on termination, IMDSv2 only, termination protection
+  on), Elastic IP **52.40.162.42**, a security group open only for TCP 80 and 443 and UDP 443, an
+  instance role (SSM, read the runtime secret, read `releases/*` in the release bucket) and the
+  private, encrypted, versioned release bucket (names and ids are in the stack's outputs).
+  The runtime secret is `silicon-stream/production/runtime` in Secrets Manager
+  (JSON `{"ACCOUNTS_APP_SECRET": …}` for the Accounts app `silicon-stream`). Administration uses
+  SSM only; there is no SSH. Everything is tagged `Project=silicon-stream`.
+- **Why us-west-2, on-demand.** us-east-2's on-demand standard vCPU quota (16) was full
+  and it had no t4g.micro spot capacity in any zone at the time.
+  The template still supports `MarketType=spot` (persistent, stops on interruption, never above the
+  on-demand price) and an empty `SubnetId` (EC2 picks a default subnet in any zone); termination
+  protection is off for spot, which EC2 does not allow. Changing `MarketType` replaces the
+  instance: copy `/var/lib/silicon-stream/rooms.json` first and run the install on the new one
+  (the EIP stays with the stack, so DNS stays).
+- **Caddy** (`Caddyfile`, installed as `/etc/silicon-stream-caddy/Caddyfile`, user `stream-caddy`) terminates TLS for api.stream.teamofsilicons.com,
+  gets the certificate (Let's Encrypt; ZeroSSL as Caddy's fallback) and proxies HTTP/1.1 and
+  WebSocket to `127.0.0.1:8780`. HTTP/3 is off so UDP 443 stays free for QUIC. Its admin API is a
+  Unix socket in `/run/silicon-stream-caddy/`.
+- **stream-server** (`systemd/silicon-stream.service`, user `stream`, hardened unit, may bind 443
+  through `CAP_NET_BIND_SERVICE` only): settings in `stream.env` (installed as
+  `/etc/silicon-stream/stream.env`), the Accounts app secret in `/etc/silicon-stream/secret.env`
+  (root:stream 0640, fetched from Secrets Manager `silicon-stream/production/runtime` at install;
+  never in command text or logs). Room configurations persist in
+  `/var/lib/silicon-stream/rooms.json`. `STREAM_MAX_CONNECTIONS=2000` and `MemoryMax=700M` keep the
+  1 GiB host safe.
+- **Certificate sync** (`certsync.py`, `silicon-stream-certsync.{service,path,timer}`): copies
+  Caddy's newest certificate and key for the host to `/etc/silicon-stream/tls/` (root:stream 0640,
+  atomic, only on change) when Caddy writes them, and every 6 hours as a backstop. stream-server
+  reloads changed certificate files within 60 s (`CertStore::watch`), so a renewal needs no
+  restart. The server unit starts only once the certificate exists; the first sync starts it.
+
+## Release
+
+The public API guide is available at `/v1/interface.md`, with the HTTP contract at `/openapi.json` and the realtime protocol at `/v1/protocol.md`. Publish the guide URL in the Stream app’s Interface settings. The relay uses `ACCOUNTS_APP_SECRET` for app-token introspection and user-bound Contacts proofs. Organization access comes from the work account’s Stream token. `STREAM_CONTACTS_API_URL` and `STREAM_ORGANIZATIONS_API_URL` default to their production service origins.
+
+The runtime settings enable Ting invitations with `STREAM_TING_API_URL` and
+`STREAM_PUBLIC_WEB_URL`. They reuse the Stream app's existing Accounts secret. The first
+owner invitation registers `silicon-stream.roomInvitation` through a `types.manage` app
+proof; the recipient must explicitly enable Stream notifications. No stored account
+subscription is created just by deploying or opening a room. To disable notifications
+without affecting relay traffic, remove `STREAM_TING_API_URL` and restart Stream.
+
+1. Build on this Mac (Zig 0.16 ships with the cargo-zigbuild tool):
+
+   ```sh
+   export PATH="$HOME/.local/share/uv/tools/cargo-zigbuild/lib/python3.14/site-packages/ziglang:$PATH"
+   CARGO_TARGET_DIR=target/deploy cargo zigbuild --locked --release -p silicon-stream-server \
+     --target aarch64-unknown-linux-gnu.2.34
+   python3 -m unittest discover -s deploy -p 'test_*.py'
+   python3 deploy/package.py
+   ```
+
+   `package.py` bundles the binary, checksum-pinned Caddy 2.11.7 (`.dev/production/`, SHA-256 and
+   upstream SHA-512 checked) and this directory's host files, records every file's SHA-256 in
+   `build.json`, and writes `.dev/production/<revision>.tar.gz` and `release.json`. The
+   revision is a hash of the bundled files, not a Git commit.
+
+2. Upload and install:
+
+   ```sh
+   export AWS_PROFILE=silicon-deployment AWS_REGION=us-west-2
+   output() { aws cloudformation describe-stacks --stack-name silicon-stream-production --output text \
+     --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue"; }
+   BUCKET=$(output ReleaseBucket) INSTANCE=$(output InstanceId)
+   aws s3 cp .dev/production/$REV.tar.gz s3://$BUCKET/releases/$REV.tar.gz
+   # deploy/ssm-install.sh.tmpl with REV, SHA256, BUCKET filled in, then:
+   python3 deploy/ssm.py $INSTANCE /path/to/filled-script.sh
+   ```
+
+   `--cert-wait` (default 300 s) bounds the wait for Caddy's first certificate. Without one (DNS not
+   in place yet) the install still finishes, with `deployed.json` status `waiting_for_certificate`:
+   everything is enabled, and the certificate watch starts stream-server when Caddy writes it.
+
+   The SSM script downloads the archive, checks its SHA-256 **before extracting anything**,
+   extracts it into `/opt/silicon-stream/releases/<revision>/` and runs `install.py` from there.
+   The installer checks every bundled file against `build.json`, writes the configuration, units
+   and secret file, switches `/opt/silicon-stream/current`, restarts Caddy, waits for the
+   certificate, syncs it, (re)starts stream-server and checks `/healthz`, `/v1/meta` (QUIC host
+   api.stream.teamofsilicons.com, port 443) and public HTTPS. The installed and previous release
+   are in `/etc/silicon-stream/deployed.json` and `/opt/silicon-stream/previous-release`. To roll
+   back, point `current` at the previous release and restart `silicon-stream`.
+
+## DNS
+
+Live since 2026-11-01: `api.stream` A 52.40.162.42 and `stream` A 76.76.21.21, added by hand in the
+Namecheap dashboard (the API refused this Mac's rotating egress, see below). Do not re-apply them
+with `dns.py`: the zone already has them, and every write replaces the whole zone.
+
+`dns.py` owns both Stream hosts and adds only them to the Namecheap zone: `api.stream` (A, the
+EIP) and `stream` (the website on Vercel project `silicon-stream-web`: `--web-a 76.76.21.21`, what
+Vercel asks for, or `--web-cname` with a project-specific vercel-dns target). It is the only DNS
+writer for Stream:
+
+```sh
+python3 deploy/dns.py --api-ip $EIP --web-a 76.76.21.21          # dry run
+python3 deploy/dns.py --api-ip $EIP --web-a 76.76.21.21 --apply  # write and verify
+```
+
+It reads the zone, snapshots it privately under
+`.dev/production/dns-*`, plans only additions (a conflicting record stops it), re-reads right
+before writing, and verifies afterwards that every other record and the mail mode are unchanged.
+Dry run by default; `--apply` writes. Credentials come from `~/.config/namecheap-cli/config.json`
+and are never printed; `ClientIp` is this machine's current public IP (`--client-ip` overrides).
+Namecheap answers only whitelisted source IPs (error 1011150 otherwise). This Mac's egress rotates
+across a pool of addresses per connection, so a single whitelisted address is not enough: either
+whitelist the addresses in use, run from a host with a fixed address, or add the records by hand
+in the Namecheap dashboard (Advanced DNS: `A api.stream 52.40.162.42`, `A stream 76.76.21.21`).
+Namecheap replaces the whole zone, so never run two DNS writers at once.
+
+## Operate
+
+```sh
+python3 deploy/ssm.py $INSTANCE <(printf 'systemctl status silicon-stream silicon-stream-caddy --no-pager\njournalctl -u silicon-stream -n 50 --no-pager\nfree -m\n')
+curl -s https://api.stream.teamofsilicons.com/v1/meta
+```
+
+Backups: the only state is `rooms.json` (room names and rules; frames are never stored). It is
+on the retained, encrypted root volume; there is no separate backup.

@@ -1,0 +1,18 @@
+.form { display: grid; min-width: 0; gap: var(--space-inset); }
+.pair, .teams { display: grid; min-width: 0; gap: var(--space-group); }
+.teams { margin: 0; padding: 0; border: 0; }
+.teams legend { margin-bottom: var(--space-related); padding: 0; font: var(--h3); letter-spacing: var(--h3-tracking); }
+.actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-related); }
+.note { color: var(--text-secondary); font: var(--small); letter-spacing: var(--small-tracking); }
+
+/* What few people need, folded away. */
+.more { font: var(--small); letter-spacing: var(--small-tracking); }
+.more > summary { width: fit-content; color: var(--text-secondary); cursor: pointer; }
+.more > summary:hover { color: var(--foreground); }
+.more > :not(summary) { margin-top: var(--space-group); }
+.command { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: var(--space-related); }
+.command code { overflow-wrap: anywhere; }
+
+.optIn { --sq-r: var(--radius-container); --sq-fill: var(--canvas); display: grid; gap: var(--space-group); padding: var(--space-inset); background: var(--sq-fill); }
+.optInHead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-group); }
+.optInTitle { font: var(--h3); letter-spacing: var(--h3-tracking); }

@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch Caddy's certificate for api.stream.teamofsilicons.com
+
+[Path]
+PathChanged=/var/lib/stream-caddy/.local/share/caddy/certificates/acme-v02.api.letsencrypt.org-directory/api.stream.teamofsilicons.com/api.stream.teamofsilicons.com.crt
+PathChanged=/var/lib/stream-caddy/.local/share/caddy/certificates/acme.zerossl.com-v2-dv90/api.stream.teamofsilicons.com/api.stream.teamofsilicons.com.crt
+Unit=silicon-stream-certsync.service
+
+[Install]
+WantedBy=paths.target

@@ -1,0 +1,105 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/stream-proto",
+  "crates/stream-server",
+  "crates/stream-client",
+  "crates/stream-cli",
+]
+
+[workspace.package]
+version = "0.1.1"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+repository = "https://github.com/teamofsilicons/silicon-stream"
+authors = ["Team of Silicons"]
+
+# Every dependency version lives here; crates say `foo.workspace = true` and add only the
+# features they need (features are additive, so keep the ones listed here minimal).
+#
+# TLS / crypto notes (read before touching rustls):
+# - Our own TLS (quinn, rcgen, the Rust package's HTTPS) uses the *ring* provider.
+# - The Rust package (`silicon-stream`, what apps depend on) takes reqwest with
+#   `rustls-no-provider` and hands it a preconfigured ring `rustls::ClientConfig`
+#   (`tls_backend_preconfigured`), so apps compile no aws-lc-rs. It installs no process
+#   default provider (that is the host app's choice); reqwest would panic without one if it
+#   ever built its own TLS config, which is why the config is always preconfigured.
+# - silicon-accounts-client 0.7 depends on reqwest 0.13 with its `rustls` feature, which
+#   always enables aws-lc-rs. So both ring and aws-lc-rs are compiled into the server and
+#   the CLI, and rustls has two providers enabled there. Consequence: never call
+#   `rustls::ClientConfig::builder()` / `ServerConfig::builder()` (they panic when two
+#   providers are enabled and none is installed). Use quinn's constructors
+#   (`quinn::ServerConfig::with_single_cert`, `quinn::ClientConfig::with_root_certificates`,
+#   `quinn::ClientConfig::try_with_platform_verifier`), which pick ring explicitly, or
+#   `builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))`.
+#   reqwest (with `rustls`) picks aws-lc-rs itself unless a process default is installed.
+# - reqwest's features are therefore set per crate (the workspace entry has none of TLS).
+# - Client default trust: the platform verifier through quinn's `platform-verifier` feature
+#   (rustls-platform-verifier 0.7, the same crate reqwest already pulls in), so no
+#   webpki-roots / rustls-native-certs crate is needed. Dev certs: build a RootCertStore
+#   from the PEM (`rustls::pki_types::pem::PemObject`) and use `with_root_certificates`.
+# - CLI session lock: use std `File::lock()` (stable since Rust 1.89), no fs4/fd-lock crate.
+# - tokio-tungstenite is for tests against plain `ws://127.0.0.1`; it has no TLS feature on
+#   purpose (adding `rustls-tls-*` would also need an explicit provider, see above).
+[workspace.dependencies]
+# internal
+silicon-stream-proto = { path = "crates/stream-proto", version = "0.1.1" }
+silicon-stream = { path = "crates/stream-client", version = "0.1.1" }
+
+# external (keep alphabetical)
+anyhow = "1.0.100"
+axum = { version = "0.8.9", features = ["ws", "macros"] }
+base64 = "0.22.1"
+bytes = "1.11.0"
+clap = { version = "4.5.48", features = ["derive", "env"] }
+# Test-only: mint EdDSA access tokens that silicon_accounts_client::verify_access_token accepts
+# (SigningKey::from_bytes -> to_pkcs8_der -> jsonwebtoken::EncodingKey::from_ed_der; the JWKS
+# entry is silicon_accounts_client::Jwk::ed25519(kid, base64url(verifying_key))).
+ed25519-dalek = { version = "2.2.0", features = ["pkcs8"] }
+futures = "0.3.31"
+jsonwebtoken = { version = "11.1.0", default-features = false, features = ["rust_crypto"] }
+lru = "0.16.4"
+quinn = { version = "0.11.9", default-features = false, features = ["runtime-tokio", "rustls-ring", "platform-verifier"] }
+rand = "0.9.2"
+rcgen = { version = "0.14.5", default-features = false, features = ["crypto", "pem", "ring"] }
+reqwest = { version = "0.13.4", default-features = false, features = ["json"] }
+rustls = { version = "0.23.31", default-features = false, features = ["ring", "std"] }
+rustls-pki-types = { version = "1.12.0", features = ["std"] }
+# Already in the tree (quinn `platform-verifier`, reqwest). The client needs it directly: quinn's
+# platform-verifier constructor gives no way to set the ALPN, so it builds its own rustls config.
+rustls-platform-verifier = "0.7.1"
+secrecy = "0.10.3"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+silicon-accounts-client = "0.7.0"
+silicon-ting-client = "0.4.0"
+tempfile = "3.20.0"
+thiserror = "2.0.17"
+time = { version = "0.3.44", features = ["serde", "formatting", "parsing", "macros"] }
+tokio = "1.48.0"
+# 0.29 is the version axum 0.8.9 uses for `ws`, so tests share its build.
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["connect", "handshake"] }
+tokio-util = "0.7.16"
+tower = { version = "0.5.2", features = ["util"] }
+# 0.6 is the version reqwest 0.13 already pulls in (0.7 would be a second copy).
+tower-http = { version = "0.6.6", features = ["trace", "limit", "cors"] }
+tracing = "0.1.41"
+tracing-subscriber = { version = "0.3.20", features = ["env-filter", "json"] }
+url = "2.5.7"
+uuid = { version = "1.18.1", features = ["v4", "v7", "serde"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+dbg_macro = "deny"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 1

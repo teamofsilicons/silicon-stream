@@ -1,0 +1,9 @@
+.page { display: grid; width: 100%; max-width: calc(var(--page-narrow) + 2 * var(--gutter)); min-width: 0; align-content: start; gap: var(--space-page); margin-inline: auto; padding: var(--space-block) var(--gutter) var(--page-end); }
+.page > * { min-width: 0; }
+
+/* As Accounts' not found and error pages (app/status-page.module.css there). */
+.notice { display: grid; width: 100%; min-height: min(100%, 32rem); flex: 1; place-content: center; justify-items: center; gap: var(--space-inset); padding: var(--space-page) var(--gutter); text-align: center; }
+.noticeIcon { --sq-r: 16px; --sq-fill: var(--surface); --sq-stroke: var(--border); display: grid; width: 56px; height: 56px; place-items: center; border: 1px solid var(--sq-stroke); background: var(--sq-fill); color: var(--text-secondary); }
+.noticeTitle { font: var(--display); letter-spacing: var(--display-tracking); text-wrap: balance; }
+.noticeText { max-width: 46ch; color: var(--text-secondary); line-height: 1.6; }
+.noticeActions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-related); margin-top: var(--space-related); }

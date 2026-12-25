@@ -1,0 +1,824 @@
+//! Test harness: a fake Silicon Accounts (JWKS + lookups, checked by the real
+//! silicon-accounts-client code paths), EdDSA tokens minted for it, the real server on
+//! 127.0.0.1:0 ports, a minimal QUIC client built from stream-proto + quinn, and a
+//! WebSocket client (tokio-tungstenite).
+
+#![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::IntoResponse;
+use axum::routing::get;
+use axum::{Json, Router};
+use base64::Engine;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use ed25519_dalek::SigningKey;
+use ed25519_dalek::pkcs8::EncodePrivateKey;
+use futures::{SinkExt, StreamExt};
+use jsonwebtoken::{Algorithm, EncodingKey, Header};
+use rustls::pki_types::CertificateDer;
+use rustls::pki_types::pem::PemObject;
+use serde_json::{Value, json};
+use silicon_accounts_client::{Jwk, Jwks};
+use silicon_stream_proto::{
+    ALPN, ClientMsg, Frame, Mode, Room, ServerMsg, Token, TrackInfo, UniHeader, Welcome,
+    decode_control_text, decode_datagram, decode_ws_frame, encode_control_text, encode_datagram,
+    encode_ws_frame, read_control, read_uni_header, write_control, write_lossy_stream,
+};
+use silicon_stream_server::{AppSecret, Config, RunningServer};
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+pub const SECRET: &str = "sa_app_test_secret";
+pub const WAIT: Duration = Duration::from_secs(5);
+
+pub struct User {
+    pub uuid: Uuid,
+    pub id: &'static str,
+    pub kind: &'static str,
+}
+
+pub const ALICE: User = User {
+    uuid: Uuid::from_u128(0x550e8400_e29b_41d4_a716_446655440000),
+    id: "si:alice",
+    kind: "silicon",
+};
+pub const BOB: User = User {
+    uuid: Uuid::from_u128(0x6f1c2a7e_3b9d_4c55_9e1a_2d4f8b7c6a01),
+    id: "c:bob",
+    kind: "carbon",
+};
+pub const CAROL: User = User {
+    uuid: Uuid::from_u128(0x0c0c0c0c_0000_4000_8000_0000000ca201),
+    id: "c:carol",
+    kind: "carbon",
+};
+pub const MALLORY: User = User {
+    uuid: Uuid::from_u128(0x0d0d0d0d_0000_4000_8000_00000000bad1),
+    id: "si:mallory",
+    kind: "silicon",
+};
+const USERS: [&User; 4] = [&ALICE, &BOB, &CAROL, &MALLORY];
+
+// ---------------------------------------------------------------------------------------
+// Fake Silicon Accounts
+// ---------------------------------------------------------------------------------------
+
+pub struct FakeAccounts {
+    pub url: String,
+    key: EncodingKey,
+    state: Arc<FakeState>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+struct FakeState {
+    pub introspection: std::sync::Mutex<Option<Value>>,
+    proofs: std::sync::Mutex<Vec<Value>>,
+    jwks: std::sync::RwLock<Jwks>,
+    fetches: std::sync::atomic::AtomicUsize,
+    /// Added to every JWKS answer (milliseconds), to simulate a slow Silicon Accounts.
+    jwks_delay_ms: std::sync::atomic::AtomicU64,
+}
+
+fn keypair(seed: u8) -> (EncodingKey, String) {
+    let signing = SigningKey::from_bytes(&[seed; 32]);
+    let der = signing.to_pkcs8_der().unwrap();
+    let x = URL_SAFE_NO_PAD.encode(signing.verifying_key().as_bytes());
+    (EncodingKey::from_ed_der(der.as_bytes()), x)
+}
+
+fn summary(user: &User) -> Value {
+    json!({"uuid": user.uuid, "kind": user.kind, "id": user.id, "display_name": user.id,
+           "pfp_url": "", "status": "active"})
+}
+
+fn app_auth_ok(headers: &HeaderMap) -> bool {
+    let expected = format!(
+        "Basic {}",
+        STANDARD.encode(format!("silicon-stream:{SECRET}"))
+    );
+    headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v == expected)
+}
+
+fn account_answer(headers: &HeaderMap, user: Option<&User>) -> axum::response::Response {
+    if !app_auth_ok(headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": {"code": "invalid_client", "message": "Bad app credentials."}})),
+        )
+            .into_response();
+    }
+    match user {
+        Some(user) => Json(summary(user)).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": {"code": "not_found", "message": "No such account."}})),
+        )
+            .into_response(),
+    }
+}
+
+impl FakeAccounts {
+    pub async fn start() -> Self {
+        let (key, x) = keypair(7);
+        let state = Arc::new(FakeState {
+            proofs: Default::default(),
+            introspection: Default::default(),
+            jwks: std::sync::RwLock::new(Jwks::new(vec![Jwk::ed25519("k1", x)])),
+            fetches: std::sync::atomic::AtomicUsize::new(0),
+            jwks_delay_ms: std::sync::atomic::AtomicU64::new(0),
+        });
+        let app = Router::new()
+            .route("/v1/oauth/introspect", axum::routing::post(|axum::extract::State(state): axum::extract::State<Arc<FakeState>>, headers: HeaderMap, axum::Form(body): axum::Form<std::collections::HashMap<String,String>>| async move {
+                assert!(app_auth_ok(&headers));
+                if let Some(answer) = state.introspection.lock().unwrap().clone() { return Json(answer); }
+                let claims: Value = body.get("token").and_then(|t| t.split('.').nth(1))
+                    .and_then(|p| URL_SAFE_NO_PAD.decode(p).ok())
+                    .and_then(|p| serde_json::from_slice(&p).ok()).unwrap_or(Value::Null);
+                Json(json!({"active": claims["sub"].is_string(), "sub":claims["sub"], "client_id":claims["aud"], "token_type":"access_token"}))
+            }))
+            .route("/v1/proofs/{kind}", axum::routing::post(|State(s): State<Arc<FakeState>>, headers: HeaderMap, Path(kind): Path<String>, Json(body): Json<Value>| async move {
+                assert!(app_auth_ok(&headers));
+                assert!(headers.contains_key("idempotency-key"));
+                if body["receiving_app"] == "silicon-contacts" {
+                    assert_eq!(kind, "user-verification");
+                    let payload = body["subject_token"].as_str().unwrap().split('.').nth(1).unwrap();
+                    let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap();
+                    let subject = claims["sub"].as_str().unwrap();
+                    let scope = body["scopes"][0].as_str().unwrap();
+                    s.proofs.lock().unwrap().push(body.clone());
+                    return Json(json!({"kind":"user_verification","proof_token":format!("fixture-{scope}-{subject}"),"receiving_app":"silicon-contacts","scopes":[scope],"user":{"uuid":subject}}));
+                }
+                assert_eq!(body["receiving_app"], "ting");
+                assert!(matches!(kind.as_str(), "app-verification" | "user-verification"));
+                s.proofs.lock().unwrap().push(body.clone());
+                Json(json!({"proof_token":format!("sap_test_{}",body["scopes"][0].as_str().unwrap()),"receiving_app":"ting","scopes":body["scopes"]}))
+            }))
+            .route(
+                "/.well-known/jwks.json",
+                get(|State(s): State<Arc<FakeState>>| async move {
+                    s.fetches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let delay = s.jwks_delay_ms.load(std::sync::atomic::Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    Json(s.jwks.read().unwrap().clone())
+                }),
+            )
+            .route(
+                "/v1/accounts/by-id/{id}",
+                get(|headers: HeaderMap, Path(id): Path<String>| async move {
+                    account_answer(&headers, USERS.iter().copied().find(|u| u.id == id))
+                }),
+            )
+            .route(
+                "/v1/accounts/{uuid}",
+                get(|headers: HeaderMap, Path(raw): Path<String>| async move {
+                    let uuid = Uuid::try_parse(&raw).ok();
+                    account_answer(
+                        &headers,
+                        USERS.iter().copied().find(|u| Some(u.uuid) == uuid),
+                    )
+                }),
+            )
+            .route("/v1/apps/silicon-stream/users", get(|headers: HeaderMap| async move {
+                assert!(app_auth_ok(&headers)); Json(json!({"items":[]}))
+            }))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        Self {
+            url,
+            key,
+            state,
+            task,
+        }
+    }
+
+    /// Publishes another signing key (key rotation).
+    pub fn introspection(&self, value: Option<Value>) {
+        *self.state.introspection.lock().unwrap() = value;
+    }
+
+    pub fn proofs(&self) -> Vec<Value> {
+        self.state.proofs.lock().unwrap().clone()
+    }
+
+    /// Publishes another signing key (key rotation).
+    pub fn add_key(&self, kid: &str, seed: u8) {
+        let (_, x) = keypair(seed);
+        self.state
+            .jwks
+            .write()
+            .unwrap()
+            .keys
+            .push(Jwk::ed25519(kid, x));
+    }
+
+    /// Makes every later JWKS answer take `delay`.
+    pub fn delay_jwks(&self, delay: Duration) {
+        let ms = u64::try_from(delay.as_millis()).unwrap();
+        self.state
+            .jwks_delay_ms
+            .store(ms, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// How often the JWKS was fetched.
+    pub fn jwks_fetches(&self) -> usize {
+        self.state.fetches.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A 10-minute token signed with the key from `seed`, announced as `kid`.
+    pub fn mint_key(&self, user: &User, seed: u8, kid: &str) -> String {
+        let (key, _) = keypair(seed);
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let claims = json!({"iss": self.url, "sub": user.uuid.to_string(), "aud": "silicon-stream",
+                            "exp": now + 600, "iat": now, "kind": user.kind, "id": user.id});
+        let mut header = Header::new(Algorithm::EdDSA);
+        header.kid = Some(kid.to_owned());
+        jsonwebtoken::encode(&header, &claims, &key).unwrap()
+    }
+
+    /// A 10-minute access token for `user`.
+    pub fn token(&self, user: &User) -> String {
+        self.mint(user, "silicon-stream", 600, &self.url, "k1")
+    }
+
+    pub fn mint(&self, user: &User, aud: &str, exp_in: i64, iss: &str, kid: &str) -> String {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let claims = json!({
+            "iss": iss, "sub": user.uuid.to_string(), "aud": aud, "exp": now + exp_in,
+            "iat": now, "nbf": now - 5, "kind": user.kind, "id": user.id,
+        });
+        let mut header = Header::new(Algorithm::EdDSA);
+        header.kid = Some(kid.to_owned());
+        jsonwebtoken::encode(&header, &claims, &self.key).unwrap()
+    }
+
+    /// A token signed with a key the JWKS does not have.
+    pub fn foreign_token(&self, user: &User) -> String {
+        self.mint_key(user, 9, "k2")
+    }
+}
+
+impl Drop for FakeAccounts {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The server under test
+// ---------------------------------------------------------------------------------------
+
+pub struct TestServer {
+    server: Option<RunningServer>,
+    pub accounts: FakeAccounts,
+    pub base: String,
+    pub quic: SocketAddr,
+    pub cert_pem: String,
+    pub dir: tempfile::TempDir,
+    http: reqwest::Client,
+}
+
+pub fn test_config(accounts_url: &str, dir: &std::path::Path) -> Config {
+    Config {
+        http_addr: "127.0.0.1:0".parse().unwrap(),
+        quic_addr: "127.0.0.1:0".parse().unwrap(),
+        dev: true,
+        dev_cert_out: dir.join("dev-cert.pem"),
+        accounts_url: accounts_url.to_owned(),
+        accounts_app_secret: Some(AppSecret::new(SECRET)),
+        ..Config::default()
+    }
+}
+
+impl TestServer {
+    pub async fn start() -> Self {
+        Self::start_with(|_| {}).await
+    }
+
+    pub async fn start_with(tweak: impl FnOnce(&mut Config)) -> Self {
+        let accounts = FakeAccounts::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = test_config(&accounts.url, dir.path());
+        tweak(&mut config);
+        Self::start_config(accounts, dir, config).await
+    }
+
+    pub async fn start_config(
+        accounts: FakeAccounts,
+        dir: tempfile::TempDir,
+        config: Config,
+    ) -> Self {
+        let cert_out = config.dev_cert_out.clone();
+        let server = silicon_stream_server::start(config).await.unwrap();
+        let cert_pem = std::fs::read_to_string(&cert_out).unwrap();
+        assert_eq!(Some(cert_pem.as_str()), server.dev_cert_pem());
+        Self {
+            base: format!("http://{}", server.http_addr()),
+            quic: server.quic_addr(),
+            cert_pem,
+            server: Some(server),
+            accounts,
+            dir,
+            http: reqwest::Client::new(),
+        }
+    }
+
+    /// Stops the server; returns the fake Accounts and the temp dir for a restart.
+    pub async fn stop(mut self) -> (FakeAccounts, tempfile::TempDir) {
+        if let Some(server) = self.server.take() {
+            server.shutdown().await;
+        }
+        (self.accounts, self.dir)
+    }
+
+    pub fn token(&self, user: &User) -> String {
+        self.accounts.token(user)
+    }
+
+    pub async fn api(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut req = self.http.request(method, format!("{}{path}", self.base));
+        if let Some(token) = token {
+            req = req.bearer_auth(token);
+        }
+        if let Some(body) = body {
+            req = req.json(&body);
+        }
+        let resp = req.send().await.unwrap();
+        let status = StatusCode::from_u16(resp.status().as_u16()).unwrap();
+        let text = resp.text().await.unwrap();
+        let value = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        (status, value)
+    }
+
+    pub async fn get(&self, path: &str, user: &User) -> (StatusCode, Value) {
+        self.api(reqwest::Method::GET, path, Some(&self.token(user)), None)
+            .await
+    }
+
+    pub async fn patch(&self, path: &str, user: &User, body: Value) -> (StatusCode, Value) {
+        self.api(
+            reqwest::Method::PATCH,
+            path,
+            Some(&self.token(user)),
+            Some(body),
+        )
+        .await
+    }
+
+    pub async fn create_room(&self, owner: &User, body: Value) -> Room {
+        let (status, value) = self
+            .api(
+                reqwest::Method::POST,
+                "/v1/rooms",
+                Some(&self.token(owner)),
+                Some(body),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{value}");
+        serde_json::from_value(value).unwrap()
+    }
+
+    /// `POST /v1/rooms/{room}/send` with a raw body.
+    pub async fn http_send(
+        &self,
+        user: &User,
+        room: Uuid,
+        query: &str,
+        content_type: Option<&str>,
+        body: Vec<u8>,
+    ) -> (StatusCode, Value) {
+        let mut req = self
+            .http
+            .post(format!("{}/v1/rooms/{room}/send?{query}", self.base))
+            .bearer_auth(self.token(user))
+            .body(body);
+        if let Some(ct) = content_type {
+            req = req.header("content-type", ct);
+        }
+        let resp = req.send().await.unwrap();
+        let status = StatusCode::from_u16(resp.status().as_u16()).unwrap();
+        let text = resp.text().await.unwrap();
+        (
+            status,
+            serde_json::from_str(&text).unwrap_or(Value::String(text)),
+        )
+    }
+
+    // --- QUIC ------------------------------------------------------------------------
+
+    pub fn quic_client_config(&self, transport: quinn::TransportConfig) -> quinn::ClientConfig {
+        let mut roots = rustls::RootCertStore::empty();
+        for cert in CertificateDer::pem_slice_iter(self.cert_pem.as_bytes()) {
+            roots.add(cert.unwrap()).unwrap();
+        }
+        let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        tls.alpn_protocols = vec![ALPN.to_vec()];
+        let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
+        let mut config = quinn::ClientConfig::new(Arc::new(crypto));
+        config.transport_config(Arc::new(transport));
+        config
+    }
+
+    pub async fn quic_connect(
+        &self,
+        transport: quinn::TransportConfig,
+    ) -> (quinn::Endpoint, quinn::Connection) {
+        let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        endpoint.set_default_client_config(self.quic_client_config(transport));
+        let conn = endpoint
+            .connect(self.quic, "localhost")
+            .unwrap()
+            .await
+            .unwrap();
+        (endpoint, conn)
+    }
+
+    /// Connects and sends `hello`; returns the peer and its first server message.
+    pub async fn quic_hello(&self, token: &str, room: Uuid, receive: bool) -> QuicPeer {
+        self.quic_hello_with(token, room, receive, default_transport())
+            .await
+    }
+
+    pub async fn quic_hello_with(
+        &self,
+        token: &str,
+        room: Uuid,
+        receive: bool,
+        transport: quinn::TransportConfig,
+    ) -> QuicPeer {
+        let (endpoint, conn) = self.quic_connect(transport).await;
+        let (mut send, recv) = conn.open_bi().await.unwrap();
+        let hello = ClientMsg::Hello {
+            token: Token::new(token),
+            room,
+            receive,
+            client: Some("stream-server-tests".into()),
+        };
+        write_control(&mut send, &hello).await.unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        tokio::spawn(read_controls(recv, tx));
+        let first = tokio::time::timeout(WAIT, rx.recv())
+            .await
+            .expect("no first message")
+            .expect("control stream ended before the first message");
+        QuicPeer {
+            endpoint,
+            conn,
+            send,
+            rx,
+            first,
+            next_req: 1,
+        }
+    }
+
+    /// Joins as `user`; panics unless the server answers `welcome`.
+    pub async fn quic(&self, user: &User, room: Uuid) -> QuicPeer {
+        let peer = self.quic_hello(&self.token(user), room, true).await;
+        peer.welcome();
+        peer
+    }
+
+    // --- WebSocket ---------------------------------------------------------------------
+
+    pub async fn ws_hello(&self, token: &str, path_room: Uuid, hello_room: Uuid) -> WsPeer {
+        let url = format!(
+            "ws://{}/v1/rooms/{path_room}/ws",
+            self.base.trim_start_matches("http://")
+        );
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let hello = ClientMsg::Hello {
+            token: Token::new(token),
+            room: hello_room,
+            receive: true,
+            client: None,
+        };
+        ws.send(tokio_tungstenite::tungstenite::Message::text(
+            encode_control_text(&hello).unwrap(),
+        ))
+        .await
+        .unwrap();
+        let mut peer = WsPeer {
+            ws,
+            first: ServerMsg::Unknown,
+            next_req: 1,
+        };
+        peer.first = match peer.next().await {
+            WsEvent::Control(msg) => msg,
+            other => panic!("expected a control message first, got {other:?}"),
+        };
+        peer
+    }
+
+    pub async fn ws(&self, user: &User, room: Uuid) -> WsPeer {
+        let peer = self.ws_hello(&self.token(user), room, room).await;
+        assert!(
+            matches!(peer.first, ServerMsg::Welcome(_)),
+            "expected welcome, got {:?}",
+            peer.first
+        );
+        peer
+    }
+}
+
+pub fn default_transport() -> quinn::TransportConfig {
+    let mut transport = quinn::TransportConfig::default();
+    transport.keep_alive_interval(Some(Duration::from_secs(5)));
+    transport.max_concurrent_uni_streams(1024u32.into());
+    transport
+}
+
+async fn read_controls(mut recv: quinn::RecvStream, tx: mpsc::UnboundedSender<ServerMsg>) {
+    while let Ok(Some(msg)) = read_control::<ServerMsg, _>(&mut recv).await {
+        if tx.send(msg).is_err() {
+            return;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// A minimal QUIC session
+// ---------------------------------------------------------------------------------------
+
+pub struct QuicPeer {
+    pub endpoint: quinn::Endpoint,
+    pub conn: quinn::Connection,
+    pub send: quinn::SendStream,
+    rx: mpsc::UnboundedReceiver<ServerMsg>,
+    pub first: ServerMsg,
+    next_req: u32,
+}
+
+impl QuicPeer {
+    pub fn welcome(&self) -> &Welcome {
+        match &self.first {
+            ServerMsg::Welcome(w) => w,
+            other => panic!("expected welcome, got {other:?}"),
+        }
+    }
+
+    pub async fn send_msg(&mut self, msg: &ClientMsg) {
+        write_control(&mut self.send, msg).await.unwrap();
+    }
+
+    /// The next control message, or `None` after `wait` (or when the stream ended).
+    pub async fn try_msg(&mut self, wait: Duration) -> Option<ServerMsg> {
+        tokio::time::timeout(wait, self.rx.recv())
+            .await
+            .ok()
+            .flatten()
+    }
+
+    pub async fn msg(&mut self) -> ServerMsg {
+        self.try_msg(WAIT)
+            .await
+            .expect("no control message in time")
+    }
+
+    /// Skips messages until one matches.
+    pub async fn wait_for(&mut self, what: &str, pred: impl Fn(&ServerMsg) -> bool) -> ServerMsg {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match self.try_msg(left).await {
+                Some(msg) if pred(&msg) => return msg,
+                Some(_) => {}
+                None => panic!("no {what} in time"),
+            }
+        }
+    }
+
+    pub async fn open_track(
+        &mut self,
+        name: &str,
+        mode: Mode,
+        content_type: Option<&str>,
+    ) -> TrackInfo {
+        let req = self.next_req;
+        self.next_req += 1;
+        self.send_msg(&ClientMsg::OpenTrack {
+            req,
+            name: name.into(),
+            mode,
+            content_type: content_type.map(str::to_owned),
+        })
+        .await;
+        match self
+            .wait_for("track_opened reply", |m| match m {
+                ServerMsg::TrackOpened { req: r, .. } | ServerMsg::Error { req: r, .. } => {
+                    *r == Some(req)
+                }
+                _ => false,
+            })
+            .await
+        {
+            ServerMsg::TrackOpened { track, .. } => track,
+            other => panic!("open_track failed: {other:?}"),
+        }
+    }
+
+    /// Opens this session's reliable stream for `track` (header written).
+    pub async fn reliable_stream(&self, track: u32) -> quinn::SendStream {
+        let mut stream = self.conn.open_uni().await.unwrap();
+        stream
+            .write_all(&UniHeader::Reliable { track }.encode())
+            .await
+            .unwrap();
+        stream
+    }
+
+    pub fn datagram(&self, track: u32, seq: u32, payload: &[u8]) {
+        self.conn
+            .send_datagram(encode_datagram(track, seq, payload))
+            .unwrap();
+    }
+
+    pub async fn lossy_stream(&self, track: u32, seq: u32, payload: &[u8]) {
+        let mut stream = self.conn.open_uni().await.unwrap();
+        write_lossy_stream(&mut stream, track, seq, payload)
+            .await
+            .unwrap();
+    }
+
+    /// The next uni stream from the server, with its header read.
+    pub async fn accept_uni(&self, wait: Duration) -> Option<(UniHeader, quinn::RecvStream)> {
+        let mut stream = tokio::time::timeout(wait, self.conn.accept_uni())
+            .await
+            .ok()?
+            .ok()?;
+        let header = read_uni_header(&mut stream).await.unwrap();
+        Some((header, stream))
+    }
+
+    pub async fn datagram_frame(&self, wait: Duration) -> Option<Frame> {
+        let data = tokio::time::timeout(wait, self.conn.read_datagram())
+            .await
+            .ok()?
+            .ok()?;
+        Some(decode_datagram(data).unwrap())
+    }
+
+    /// Waits for the connection to close; returns the application close code and reason.
+    pub async fn closed(&self) -> Option<(u64, String)> {
+        match tokio::time::timeout(WAIT, self.conn.closed()).await.ok()? {
+            quinn::ConnectionError::ApplicationClosed(close) => Some((
+                close.error_code.into_inner(),
+                String::from_utf8_lossy(&close.reason).into_owned(),
+            )),
+            _ => None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// A WebSocket session
+// ---------------------------------------------------------------------------------------
+
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+pub struct WsPeer {
+    pub ws: Ws,
+    pub first: ServerMsg,
+    next_req: u32,
+}
+
+#[derive(Debug)]
+pub enum WsEvent {
+    Control(ServerMsg),
+    Frame(Frame),
+    Closed(Option<(u16, String)>),
+    Timeout,
+}
+
+impl WsPeer {
+    /// A connected socket that has not said hello.
+    pub fn from_stream(ws: Ws) -> Self {
+        Self {
+            ws,
+            first: ServerMsg::Unknown,
+            next_req: 1,
+        }
+    }
+
+    pub fn welcome(&self) -> &Welcome {
+        match &self.first {
+            ServerMsg::Welcome(w) => w,
+            other => panic!("expected welcome, got {other:?}"),
+        }
+    }
+
+    pub async fn send_msg(&mut self, msg: &ClientMsg) {
+        self.ws
+            .send(tokio_tungstenite::tungstenite::Message::text(
+                encode_control_text(msg).unwrap(),
+            ))
+            .await
+            .unwrap();
+    }
+
+    pub async fn send_frame(&mut self, mode: Mode, track: u32, seq: u32, payload: &[u8]) {
+        self.ws
+            .send(tokio_tungstenite::tungstenite::Message::binary(
+                encode_ws_frame(mode, track, seq, payload),
+            ))
+            .await
+            .unwrap();
+    }
+
+    pub async fn try_next(&mut self, wait: Duration) -> WsEvent {
+        use tokio_tungstenite::tungstenite::Message;
+        loop {
+            let Ok(msg) = tokio::time::timeout(wait, self.ws.next()).await else {
+                return WsEvent::Timeout;
+            };
+            return match msg {
+                Some(Ok(Message::Text(text))) => {
+                    WsEvent::Control(decode_control_text(text.as_str()).unwrap())
+                }
+                Some(Ok(Message::Binary(data))) => WsEvent::Frame(decode_ws_frame(data).unwrap()),
+                Some(Ok(Message::Close(frame))) => WsEvent::Closed(
+                    frame.map(|f| (u16::from(f.code), f.reason.as_str().to_owned())),
+                ),
+                Some(Ok(_)) => continue,
+                Some(Err(_)) | None => WsEvent::Closed(None),
+            };
+        }
+    }
+
+    pub async fn next(&mut self) -> WsEvent {
+        self.try_next(WAIT).await
+    }
+
+    /// Skips events until a control message matches.
+    pub async fn wait_for(&mut self, what: &str, pred: impl Fn(&ServerMsg) -> bool) -> ServerMsg {
+        loop {
+            match self.next().await {
+                WsEvent::Control(msg) if pred(&msg) => return msg,
+                WsEvent::Control(_) | WsEvent::Frame(_) => {}
+                other => panic!("no {what}: {other:?}"),
+            }
+        }
+    }
+
+    /// The next frame, skipping control messages.
+    pub async fn frame(&mut self) -> Frame {
+        loop {
+            match self.next().await {
+                WsEvent::Frame(frame) => return frame,
+                WsEvent::Control(_) => {}
+                other => panic!("expected a frame, got {other:?}"),
+            }
+        }
+    }
+
+    pub async fn open_track(&mut self, name: &str, mode: Mode) -> TrackInfo {
+        let req = self.next_req;
+        self.next_req += 1;
+        self.send_msg(&ClientMsg::OpenTrack {
+            req,
+            name: name.into(),
+            mode,
+            content_type: None,
+        })
+        .await;
+        match self
+            .wait_for("track_opened reply", |m| match m {
+                ServerMsg::TrackOpened { req: r, .. } | ServerMsg::Error { req: r, .. } => {
+                    *r == Some(req)
+                }
+                _ => false,
+            })
+            .await
+        {
+            ServerMsg::TrackOpened { track, .. } => track,
+            other => panic!("open_track failed: {other:?}"),
+        }
+    }
+}
+
+pub fn is_kicked(msg: &ServerMsg, reason: silicon_stream_proto::KickReason) -> bool {
+    matches!(msg, ServerMsg::Kicked { reason: r, .. } if *r == reason)
+}

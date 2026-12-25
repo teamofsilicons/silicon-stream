@@ -1,0 +1,483 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Silicon Stream: one ARM64 relay (QUIC on UDP 443, HTTPS and WebSocket through Caddy on TCP 443) at api.stream.teamofsilicons.com. Persistent spot (stop on interruption) or on-demand. Administration uses SSM.",
+  "Parameters": {
+    "VpcId": {
+      "Type": "AWS::EC2::VPC::Id",
+      "Description": "Production VPC containing the public subnet."
+    },
+    "SubnetId": {
+      "Type": "String",
+      "Default": "",
+      "Description": "Public subnet (empty: let EC2 pick a default subnet in any zone with capacity; the VPC must be the default VPC)."
+    },
+    "AppSecretArn": {
+      "Type": "String",
+      "Description": "Secrets Manager ARN of silicon-stream/production/runtime (ACCOUNTS_APP_SECRET)."
+    },
+    "AmiId": {
+      "Type": "AWS::EC2::Image::Id",
+      "Default": "ami-0dcf79589cb11e193",
+      "Description": "Canonical Ubuntu 24.04 LTS ARM64 (gp3) in us-west-2, pinned at creation."
+    },
+    "InstanceType": {
+      "Type": "String",
+      "Default": "t4g.micro",
+      "AllowedValues": [
+        "t4g.micro",
+        "t4g.small",
+        "t4g.medium"
+      ],
+      "Description": "The relay keeps rooms and live sessions in one process."
+    },
+    "MarketType": {
+      "Type": "String",
+      "Default": "on-demand",
+      "AllowedValues": [
+        "spot",
+        "on-demand"
+      ],
+      "Description": "on-demand (default); spot (persistent, stop on interruption) only when the on-demand vCPU quota is full."
+    }
+  },
+  "Resources": {
+    "Releases": {
+      "Type": "AWS::S3::Bucket",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "BlockPublicPolicy": true,
+          "IgnorePublicAcls": true,
+          "RestrictPublicBuckets": true
+        },
+        "OwnershipControls": {
+          "Rules": [
+            {
+              "ObjectOwnership": "BucketOwnerEnforced"
+            }
+          ]
+        },
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {
+              "ServerSideEncryptionByDefault": {
+                "SSEAlgorithm": "AES256"
+              }
+            }
+          ]
+        },
+        "VersioningConfiguration": {
+          "Status": "Enabled"
+        },
+        "LifecycleConfiguration": {
+          "Rules": [
+            {
+              "Id": "OldReleaseVersions",
+              "Prefix": "releases/",
+              "Status": "Enabled",
+              "NoncurrentVersionExpiration": {
+                "NoncurrentDays": 30
+              },
+              "AbortIncompleteMultipartUpload": {
+                "DaysAfterInitiation": 7
+              }
+            }
+          ]
+        },
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "silicon-stream"
+          },
+          {
+            "Key": "Environment",
+            "Value": "production"
+          }
+        ]
+      }
+    },
+    "ReleasesPolicy": {
+      "Type": "AWS::S3::BucketPolicy",
+      "Properties": {
+        "Bucket": {
+          "Ref": "Releases"
+        },
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "s3:*",
+              "Resource": [
+                {
+                  "Fn::GetAtt": [
+                    "Releases",
+                    "Arn"
+                  ]
+                },
+                {
+                  "Fn::Sub": "${Releases.Arn}/*"
+                }
+              ],
+              "Condition": {
+                "Bool": {
+                  "aws:SecureTransport": "false"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "SecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "Silicon Stream: HTTP (ACME) and HTTPS on TCP, QUIC on UDP 443; administration uses SSM",
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "SecurityGroupIngress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 80,
+            "ToPort": 80,
+            "CidrIp": "0.0.0.0/0",
+            "Description": "HTTP: ACME challenges and redirects"
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "0.0.0.0/0",
+            "Description": "HTTPS API and WebSocket (Caddy)"
+          },
+          {
+            "IpProtocol": "udp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "0.0.0.0/0",
+            "Description": "QUIC (stream-server)"
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": "silicon-stream"
+          },
+          {
+            "Key": "Project",
+            "Value": "silicon-stream"
+          },
+          {
+            "Key": "Environment",
+            "Value": "production"
+          }
+        ]
+      }
+    },
+    "Role": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ec2.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "SiliconStreamHost",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "secretsmanager:GetSecretValue"
+                  ],
+                  "Resource": {
+                    "Ref": "AppSecretArn"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:GetObject"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "${Releases.Arn}/releases/*"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": "silicon-stream"
+          },
+          {
+            "Key": "Environment",
+            "Value": "production"
+          }
+        ]
+      }
+    },
+    "Profile": {
+      "Type": "AWS::IAM::InstanceProfile",
+      "Properties": {
+        "Roles": [
+          {
+            "Ref": "Role"
+          }
+        ]
+      }
+    },
+    "Instance": {
+      "Type": "AWS::EC2::Instance",
+      "Properties": {
+        "ImageId": {
+          "Ref": "AmiId"
+        },
+        "InstanceType": {
+          "Ref": "InstanceType"
+        },
+        "IamInstanceProfile": {
+          "Ref": "Profile"
+        },
+        "MetadataOptions": {
+          "HttpTokens": "required",
+          "HttpPutResponseHopLimit": 1
+        },
+        "CreditSpecification": {
+          "CPUCredits": "standard"
+        },
+        "BlockDeviceMappings": [
+          {
+            "DeviceName": "/dev/sda1",
+            "Ebs": {
+              "VolumeType": "gp3",
+              "VolumeSize": 16,
+              "Encrypted": true,
+              "DeleteOnTermination": false
+            }
+          }
+        ],
+        "UserData": {
+          "Fn::Base64": "#!/bin/bash\nset -euo pipefail\numask 022\nsystemctl enable --now snap.amazon-ssm-agent.amazon-ssm-agent.service\nsnap install aws-cli --classic\ninstall -d -m 0755 /opt/silicon-stream\ninstall -d -m 0750 /etc/silicon-stream\n"
+        },
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": "silicon-stream"
+          },
+          {
+            "Key": "Project",
+            "Value": "silicon-stream"
+          },
+          {
+            "Key": "Environment",
+            "Value": "production"
+          }
+        ],
+        "DisableApiTermination": {
+          "Fn::If": [
+            "UseSpot",
+            {
+              "Ref": "AWS::NoValue"
+            },
+            true
+          ]
+        },
+        "LaunchTemplate": {
+          "LaunchTemplateId": {
+            "Ref": "LaunchTemplate"
+          },
+          "Version": {
+            "Fn::GetAtt": [
+              "LaunchTemplate",
+              "LatestVersionNumber"
+            ]
+          }
+        },
+        "NetworkInterfaces": {
+          "Fn::If": [
+            "HasSubnet",
+            [
+              {
+                "DeviceIndex": "0",
+                "AssociatePublicIpAddress": true,
+                "SubnetId": {
+                  "Ref": "SubnetId"
+                },
+                "GroupSet": [
+                  {
+                    "Ref": "SecurityGroup"
+                  }
+                ]
+              }
+            ],
+            {
+              "Ref": "AWS::NoValue"
+            }
+          ]
+        },
+        "SecurityGroupIds": {
+          "Fn::If": [
+            "HasSubnet",
+            {
+              "Ref": "AWS::NoValue"
+            },
+            [
+              {
+                "Ref": "SecurityGroup"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "Address": {
+      "Type": "AWS::EC2::EIP",
+      "Properties": {
+        "Domain": "vpc",
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": "silicon-stream"
+          },
+          {
+            "Key": "Project",
+            "Value": "silicon-stream"
+          },
+          {
+            "Key": "Environment",
+            "Value": "production"
+          }
+        ]
+      }
+    },
+    "AddressAssociation": {
+      "Type": "AWS::EC2::EIPAssociation",
+      "Properties": {
+        "InstanceId": {
+          "Ref": "Instance"
+        },
+        "AllocationId": {
+          "Fn::GetAtt": [
+            "Address",
+            "AllocationId"
+          ]
+        }
+      }
+    },
+    "LaunchTemplate": {
+      "Type": "AWS::EC2::LaunchTemplate",
+      "Properties": {
+        "LaunchTemplateData": {
+          "InstanceMarketOptions": {
+            "Fn::If": [
+              "UseSpot",
+              {
+                "MarketType": "spot",
+                "SpotOptions": {
+                  "SpotInstanceType": "persistent",
+                  "InstanceInterruptionBehavior": "stop"
+                }
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          },
+          "MetadataOptions": {
+            "HttpTokens": "required",
+            "HttpPutResponseHopLimit": 1
+          }
+        },
+        "TagSpecifications": [
+          {
+            "ResourceType": "launch-template",
+            "Tags": [
+              {
+                "Key": "Project",
+                "Value": "silicon-stream"
+              },
+              {
+                "Key": "Environment",
+                "Value": "production"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "InstanceId": {
+      "Value": {
+        "Ref": "Instance"
+      }
+    },
+    "PublicIp": {
+      "Value": {
+        "Ref": "Address"
+      }
+    },
+    "ReleaseBucket": {
+      "Value": {
+        "Ref": "Releases"
+      }
+    },
+    "SecurityGroupId": {
+      "Value": {
+        "Ref": "SecurityGroup"
+      }
+    },
+    "ApiUrl": {
+      "Value": "https://api.stream.teamofsilicons.com"
+    },
+    "MarketType": {
+      "Value": {
+        "Ref": "MarketType"
+      }
+    }
+  },
+  "Conditions": {
+    "UseSpot": {
+      "Fn::Equals": [
+        {
+          "Ref": "MarketType"
+        },
+        "spot"
+      ]
+    },
+    "HasSubnet": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "SubnetId"
+            },
+            ""
+          ]
+        }
+      ]
+    }
+  }
+}

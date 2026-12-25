@@ -1,0 +1,32 @@
+[Unit]
+Description=Silicon Stream HTTPS (Caddy)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=stream-caddy
+Group=stream-caddy
+Environment=HOME=/var/lib/stream-caddy
+ExecStart=/opt/silicon-stream/current/bin/caddy run --config /etc/silicon-stream-caddy/Caddyfile --adapter caddyfile
+ExecReload=/opt/silicon-stream/current/bin/caddy reload --config /etc/silicon-stream-caddy/Caddyfile --adapter caddyfile --address unix//run/silicon-stream-caddy/admin.sock
+Restart=on-failure
+RestartSec=3
+RuntimeDirectory=silicon-stream-caddy
+RuntimeDirectoryMode=0700
+LimitNOFILE=65536
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/stream-caddy
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

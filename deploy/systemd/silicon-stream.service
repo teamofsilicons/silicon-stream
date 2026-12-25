@@ -1,0 +1,47 @@
+[Unit]
+Description=Silicon Stream relay (QUIC, WebSocket, HTTP)
+After=network-online.target
+Wants=network-online.target
+# The QUIC endpoint needs Caddy's certificate; silicon-stream-certsync copies it here.
+ConditionPathExists=/etc/silicon-stream/tls/fullchain.pem
+
+[Service]
+User=stream
+Group=stream
+EnvironmentFile=/etc/silicon-stream/stream.env
+EnvironmentFile=/etc/silicon-stream/secret.env
+ExecStart=/opt/silicon-stream/current/bin/stream-server
+Restart=always
+RestartSec=2
+TimeoutStopSec=15
+StateDirectory=silicon-stream
+StateDirectoryMode=0700
+UMask=0077
+LimitNOFILE=65536
+MemoryMax=700M
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

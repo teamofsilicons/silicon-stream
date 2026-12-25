@@ -1,0 +1,46 @@
+/*
+ * The Silicon look, as Silicon Accounts has it (silicon-accounts/web/styles/tokens.css): Silicon UI's own colours, sizes
+ * and type roles (@teamofsilicons/silicon-ui/styles.css, imported first) with Allo as the face. Only what the two sites
+ * set themselves is here. Light only: app/layout.tsx pins data-theme="light".
+ *
+ * Set type with a role: `font: var(--h1); letter-spacing: var(--h1-tracking);`.
+ */
+:root {
+  /* The soft blue halo around a focused field (Silicon UI's is transparent). */
+  --focus-ring: var(--accent-subtle);
+
+  /* A room's colours: one pair per room, picked from its id (components/streams/signal.tsx). Accounts' Silicon marks. */
+  --silicon-mark-1-from: #8C7BFF; --silicon-mark-1-to: #4FD1C5;
+  --silicon-mark-2-from: #FF8F7A; --silicon-mark-2-to: #FFC86B;
+  --silicon-mark-3-from: #C17CFF; --silicon-mark-3-to: #71C8FF;
+  --silicon-mark-4-from: #4C86FF; --silicon-mark-4-to: #86E3B0;
+
+  --font-body: var(--font-allo-ext), var(--font-allo), system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: var(--font-body);
+  /* What you type is 16px, which also keeps iOS from zooming into a field; a field's hint and error are 12. */
+  --field-text-size: var(--text-base);
+  --field-hint-size: var(--text-xs);
+  /* Inline mono beside the text around it: 14px text gets 13px code. */
+  --mono-inline-scale: .93em;
+
+  /* Squircle tuning: corner-shape radius multiplier (matches Figma's 60 % corner smoothing). See styles/squircle.css. */
+  --sq-k: 1.6;
+  --overlay: rgb(30 30 28 / .28);
+
+  --page-max: 1120px;
+  --page-narrow: 896px;
+  --gutter: clamp(16px, 4vw, 32px);
+  /* The room under every page's last content (and the phone's home indicator). */
+  --page-end: calc(var(--space-page) + env(safe-area-inset-bottom, 0px));
+}
+
+/* An outlined button's edge is ink at 16%, clearer than --border. */
+[data-variant="secondary"] { --border: color-mix(in oklab, var(--foreground) 16%, transparent); }
+/* Danger buttons, hovered and pressed: a faint red instead of grey. */
+[data-variant="danger"]:not(:disabled) { --surface-muted: color-mix(in oklab, var(--danger) 8%, var(--surface)); }
+/* Dialogs: the line under the title is --text-soft; what sits under a field is 14 in --text-secondary. */
+[role="dialog"] {
+  --dialog-description-colour: var(--text-soft);
+  --field-hint-size: var(--text-sm);
+  --field-hint-colour: var(--text-secondary);
+}

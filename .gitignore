@@ -1,0 +1,12 @@
+/target
+# dev certificate written by `STREAM_DEV=1 stream-server` (default STREAM_DEV_CERT_OUT)
+/stream-dev-cert.pem
+# local state snapshots / sessions used while developing
+/stream-state*.json
+/.stream/
+.DS_Store
+# scripts/dev-server.sh: dev certificate, room state, log, pid
+/.dev/
+__pycache__/
+# deployment records name AWS account resources; the repository is public
+/deploy/verification-*.json

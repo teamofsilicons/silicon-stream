@@ -1,0 +1,8 @@
+[Unit]
+Description=Copy Caddy's certificate for api.stream.teamofsilicons.com to Silicon Stream
+After=silicon-stream-caddy.service
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/python3 /opt/silicon-stream/current/certsync.py

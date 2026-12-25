@@ -1,0 +1,7 @@
+/node_modules
+/.next
+/.env*.local
+/test-results
+next-env.d.ts
+*.tsbuildinfo
+.vercel

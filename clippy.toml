@@ -1,0 +1,3 @@
+# Tests may unwrap/expect; runtime code may not (workspace lint `clippy::unwrap_used`).
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

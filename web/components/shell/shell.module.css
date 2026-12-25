@@ -1,0 +1,16 @@
+/* What this site adds to Silicon UI's AppShell, as Silicon Accounts does (its shell.module.css and sidebar.module.css). */
+
+/* The padding, taken back by the negative margin, gives keyboard focus a soft fill to show in. */
+.brand { --sq-r: var(--radius-container); --sq-fill: transparent; display: inline-flex; min-width: 0; align-items: center; gap: var(--space-group); margin: calc(var(--space-related) * -1); padding: var(--space-related); background: var(--sq-fill); color: var(--foreground); font-size: var(--text-base); font-weight: 500; text-decoration: none; }
+.brand:hover { color: var(--foreground); }
+.brand:focus-visible { outline: none; --sq-fill: var(--surface-muted); }
+.brandMark { width: auto; height: 11px; flex: none; }
+.brandText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brandProduct { color: var(--text-muted); font-weight: 500; }
+
+.nav svg { width: 18px; height: 18px; }
+.nav a { font-size: var(--text-base); }
+.live { display: block; width: 7px; height: 7px; margin-inline-end: 3px; border-radius: 50%; corner-shape: round; background: var(--success); }
+
+/* Silicon UI's "Skip to content" waits just above the window; its shadow would show in the corner. */
+.shell > a:not(:focus-visible) { box-shadow: none; }

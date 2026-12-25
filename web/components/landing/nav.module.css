@@ -1,0 +1,47 @@
+.header { --top-gap: clamp(var(--space-inset), 2.75svh, var(--space-block)); position: sticky; top: 0; z-index: var(--layer-sticky); padding-top: max(var(--top-gap), env(safe-area-inset-top, 0px)); padding-inline: clamp(var(--space-inset), 5vw - 1.5rem, 4rem); background: var(--surface); }
+/* The page fades out under the bar, without an edge. */
+.header::after { content: ""; position: absolute; z-index: -1; inset: 100% 0 auto; height: clamp(1.5rem, 6svh, 3.5rem); background: linear-gradient(to top, transparent 0%, color-mix(in srgb, var(--surface) 10%, transparent) 20%, color-mix(in srgb, var(--surface) 90%, transparent) 80%, var(--surface) 100%); pointer-events: none; }
+
+/* Equal side columns keep the links centred. */
+.bar { display: grid; grid-template-columns: 1fr max-content 1fr; align-items: center; justify-items: start; gap: var(--space-group); }
+.wordmark { display: flex; min-height: var(--control-height-md); align-items: center; gap: var(--space-related); color: var(--foreground); font: var(--label); font-size: var(--text-base); font-weight: var(--weight-title); letter-spacing: var(--label-tracking); text-decoration: none; white-space: nowrap; transition: opacity var(--duration-fast) var(--ease-standard); }
+.mark { width: auto; height: 11px; flex: none; }
+.actions { display: flex; align-items: center; justify-self: end; gap: var(--space-related); }
+
+.group, .toggle { --sq-k: 1; --sq-r: var(--radius-control); --sq-fill: var(--surface-muted); --sq-stroke: var(--border); position: relative; display: flex; isolation: isolate; align-items: center; gap: var(--space-tight); padding: var(--space-hair); border: 1px solid var(--sq-stroke); background: var(--sq-fill); }
+.item { --sq-k: 1; --sq-r: calc(var(--radius-control) - var(--space-hair)); display: flex; min-height: var(--control-height-sm); align-items: center; justify-content: center; padding-inline: var(--space-group); color: var(--text-muted); font: var(--label); letter-spacing: var(--label-tracking); text-decoration: none; white-space: nowrap; transition: color var(--duration-fast) var(--ease-standard); }
+.item:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; color: var(--foreground); }
+.item:active { color: var(--foreground); }
+@media (hover: hover) and (pointer: fine) {
+  .wordmark:hover { color: var(--foreground); opacity: .8; }
+  .item:hover { color: var(--foreground); }
+  /* One highlight that glides from link to link where the browser can anchor it, else a fill on the link. */
+  .group .item:hover { background: color-mix(in oklab, var(--foreground) 5%, transparent); }
+  @supports (anchor-name: --nav) and (left: anchor(left)) {
+    .group .item:hover { anchor-name: --nav; background: none; }
+    .group::before { content: ""; position: absolute; z-index: -1; top: var(--space-hair); bottom: var(--space-hair); left: anchor(--nav left, 50%); right: anchor(--nav right, 50%); border-radius: calc(var(--radius-control) - var(--space-hair)); background: color-mix(in oklab, var(--foreground) 5%, transparent); opacity: 0; transition: opacity var(--duration-fast) var(--ease-standard); }
+    .group:has(.item:hover)::before { opacity: 1; transition: opacity var(--duration-fast) var(--ease-standard), left var(--duration-standard) var(--ease-standard), right var(--duration-standard) var(--ease-standard); }
+  }
+}
+
+.toggle { display: none; width: var(--control-height-lg); height: var(--control-height-lg); justify-content: center; color: var(--foreground); cursor: pointer; }
+.toggle:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.toggle:is(:active, :has(+ :popover-open)) { --sq-fill: var(--surface-pressed); }
+.menu { --sq-r: var(--radius-container); --sq-fill: var(--surface-raised); --sq-stroke: var(--border); inset: calc(var(--space-inset) + var(--control-height-lg) + var(--space-related) + env(safe-area-inset-top, 0px)) var(--space-inset) auto auto; width: min(18rem, calc(100vw - 2 * var(--space-inset))); margin: 0; padding: var(--space-related); border: 1px solid var(--sq-stroke); background: var(--sq-fill); box-shadow: var(--shadow-floating); }
+.menu .item { justify-content: start; min-height: var(--control-height-lg); color: var(--foreground); font-size: var(--text-base); }
+.menu .item:active { background: var(--surface-muted); }
+.menuActions { display: none; gap: var(--space-related); margin-top: var(--space-related); }
+.menuActions > * { flex: 1; }
+
+@media (width < 52rem) {
+  .header { --top-gap: var(--space-inset); padding-inline: clamp(var(--space-inset), 6vw, 4rem); }
+  .bar { display: flex; gap: var(--space-related); }
+  .wordmark { margin-right: auto; }
+  .group { display: none; }
+  .toggle { display: flex; }
+}
+@media (width < 38rem) {
+  .actions { display: none; }
+  .menuActions { display: flex; }
+}
+@media (prefers-reduced-motion: reduce) { .item, .wordmark, .group::before, .group:has(.item:hover)::before { transition: none; } }

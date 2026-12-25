@@ -1,0 +1,24 @@
+# Silicon Apps package manifest for Silicon Stream. The app is published (silicon-apps show
+# silicon-stream); each target, linux-aarch64 too, is uploaded as its own package.
+#
+# This file goes at the root of the package directory (next to bin/), as described in
+# silicon-accounts/docs-apps/reference/manifest.md. Build the three required targets with
+#   cargo build --release -p silicon-stream-cli --target <triple>
+# and copy each `silicon-stream` binary to the path below, then:
+#   silicon-apps validate ./package && silicon-apps pack ./package --output ./stream.tar.gz
+#
+# Every binary answers the three discovery commands:
+#   silicon-stream --help                 exit 0, explains usage
+#   silicon-stream accounts --json        {"app_id": "silicon-stream", "api_url": …, "accounts_url": …, …}
+#   silicon-stream login status --json    {"authenticated": false, …} when signed out
+schema_version: 1
+app_id: silicon-stream
+version: 0.1.1
+command: silicon-stream
+targets:
+  linux-x86_64:
+    binary: bin/linux-x86_64/silicon-stream
+  windows-x86_64:
+    binary: bin/windows-x86_64/silicon-stream.exe
+  macos-aarch64:
+    binary: bin/macos-aarch64/silicon-stream

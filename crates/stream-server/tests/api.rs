@@ -1,0 +1,805 @@
+//! The HTTP API against the real server and a fake Silicon Accounts.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::time::Duration;
+
+use axum::http::StatusCode;
+use common::*;
+use reqwest::Method;
+use serde_json::{Value, json};
+use silicon_stream_proto::{Meta, Room, RoomList, RoomLive};
+use uuid::Uuid;
+
+fn code(v: &Value) -> &str {
+    v["error"]["code"].as_str().unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn healthz_meta_and_me() {
+    let t = TestServer::start().await;
+    let (status, body) = t.api(Method::GET, "/healthz", None, None).await;
+    assert_eq!((status, body), (StatusCode::OK, Value::String("ok".into())));
+
+    let (status, body) = t.api(Method::GET, "/v1/meta", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let meta: Meta = serde_json::from_value(body).unwrap();
+    assert_eq!(meta.app_id, "silicon-stream");
+    assert_eq!(meta.quic.port, t.quic.port());
+    assert_eq!(meta.quic.host, "localhost");
+    assert_eq!(meta.quic.alpn, "silicon-stream/1");
+    assert_eq!(meta.ws_path, "/v1/rooms/{room}/ws");
+    assert_eq!(meta.accounts_url, t.accounts.url);
+    assert_eq!(meta.limits.max_frame_bytes, 1024 * 1024);
+
+    let (status, body) = t.get("/v1/me", &ALICE).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({"uuid": ALICE.uuid, "id": "si:alice", "kind": "silicon"})
+    );
+
+    let (status, body) = t.get("/v2/nothing", &ALICE).await;
+    assert_eq!((status, code(&body)), (StatusCode::NOT_FOUND, "not_found"));
+    t.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bad_tokens_are_401() {
+    let t = TestServer::start().await;
+    let url = t.accounts.url.clone();
+    let cases = [
+        ("no token", None),
+        ("garbage", Some("not-a-jwt".to_owned())),
+        (
+            "expired",
+            Some(t.accounts.mint(&BOB, "silicon-stream", -120, &url, "k1")),
+        ),
+        (
+            "wrong audience",
+            Some(t.accounts.mint(&BOB, "calc", 600, &url, "k1")),
+        ),
+        (
+            "wrong issuer",
+            Some(
+                t.accounts
+                    .mint(&BOB, "silicon-stream", 600, "https://evil.example", "k1"),
+            ),
+        ),
+        ("unknown key", Some(t.accounts.foreign_token(&BOB))),
+    ];
+    for (what, token) in cases {
+        let (status, body) = t.api(Method::GET, "/v1/me", token.as_deref(), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{what}: {body}");
+        assert_eq!(code(&body), "unauthorized", "{what}");
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .is_some_and(|m| !m.is_empty())
+        );
+    }
+    // Basic auth is not a bearer token.
+    let resp = reqwest::Client::new()
+        .get(format!("{}/v1/rooms", t.base))
+        .header("authorization", "Basic YTpi")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 401);
+    t.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rooms_crud_rules_and_privacy() {
+    let t = TestServer::start().await;
+
+    // Defaults: unnamed, owner only, everyone may send.
+    let private = t.create_room(&ALICE, json!({})).await;
+    assert_eq!(private.name, "");
+    assert_eq!(private.owner.id, "si:alice");
+    assert_eq!(
+        serde_json::to_value(&private.join).unwrap(),
+        json!({"mode": "only", "accounts": []})
+    );
+    assert_eq!(
+        serde_json::to_value(&private.send).unwrap(),
+        json!({"mode": "everyone"})
+    );
+    assert_eq!(
+        private.live,
+        RoomLive::Counts {
+            members: 0,
+            tracks: 0
+        }
+    );
+    assert_eq!(private.id.get_version_num(), 7);
+
+    // Ids resolve to uuids (deduplicated); output shows the current ids.
+    let demo = t
+        .create_room(
+            &ALICE,
+            json!({"name": "demo", "join": {"mode": "only", "accounts": ["C:Bob", BOB.uuid.to_string()]},
+                   "send": {"mode": "except", "accounts": ["si:mallory"]}}),
+        )
+        .await;
+    assert_eq!(
+        serde_json::to_value(&demo.join).unwrap(),
+        json!({"mode": "only", "accounts": [{"uuid": BOB.uuid, "id": "c:bob", "kind": "carbon"}]})
+    );
+    assert_eq!(demo.send.accounts()[0].id, "si:mallory");
+
+    let (status, body) = t.get("/v1/rooms", &ALICE).await;
+    assert_eq!(status, StatusCode::OK);
+    let list: RoomList = serde_json::from_value(body).unwrap();
+    assert_eq!(
+        list.rooms.iter().map(|r| r.id).collect::<Vec<_>>(),
+        [private.id, demo.id]
+    );
+    let (_, body) = t.get("/v1/rooms", &BOB).await;
+    assert_eq!(body, json!({"rooms": []}));
+
+    // A room you may not join is exactly like one that does not exist.
+    let (status, hidden) = t.get(&format!("/v1/rooms/{}", private.id), &BOB).await;
+    let (status2, missing) = t.get(&format!("/v1/rooms/{}", Uuid::now_v7()), &BOB).await;
+    let (status3, _) = t.get("/v1/rooms/not-a-uuid", &BOB).await;
+    assert_eq!(
+        (status, status2, status3),
+        (
+            StatusCode::NOT_FOUND,
+            StatusCode::NOT_FOUND,
+            StatusCode::NOT_FOUND
+        )
+    );
+    assert_eq!(hidden, missing);
+    assert_eq!(code(&hidden), "not_found");
+
+    let (status, body) = t.get(&format!("/v1/rooms/{}", demo.id), &BOB).await;
+    assert_eq!(status, StatusCode::OK);
+    let full: Room = serde_json::from_value(body).unwrap();
+    assert_eq!(
+        full.live,
+        RoomLive::Full {
+            members: vec![],
+            tracks: vec![]
+        }
+    );
+
+    // Only the owner changes a room; others who may join get 403, the rest 404.
+    let path = format!("/v1/rooms/{}", demo.id);
+    let (status, body) = t.patch(&path, &BOB, json!({"name": "mine"})).await;
+    assert_eq!((status, code(&body)), (StatusCode::FORBIDDEN, "forbidden"));
+    let (status, _) = t.patch(&path, &CAROL, json!({"name": "mine"})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let (status, body) = t.patch(&path, &ALICE, json!({"name": ""})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let renamed: Room = serde_json::from_value(body).unwrap();
+    assert_eq!(renamed.name, "");
+    assert!(renamed.updated_at > demo.updated_at);
+    assert_eq!(renamed.created_at, demo.created_at);
+    assert_eq!(renamed.join, demo.join, "absent fields stay");
+
+    // Validation and resolution errors.
+    let bad = [
+        (
+            json!({"join": {"mode": "only", "accounts": ["si:nobody", "c:ghost"]}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unknown_account",
+        ),
+        (
+            json!({"join": {"mode": "only", "accounts": [Uuid::from_u128(42).to_string()]}}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unknown_account",
+        ),
+        (
+            json!({"join": {"mode": "nobody"}}),
+            StatusCode::BAD_REQUEST,
+            "invalid_rule",
+        ),
+        (
+            json!({"send": {"mode": "only", "accounts": ["@alice"]}}),
+            StatusCode::BAD_REQUEST,
+            "invalid_account",
+        ),
+        (
+            json!({"name": "x".repeat(101)}),
+            StatusCode::BAD_REQUEST,
+            "invalid_room_name",
+        ),
+        (
+            json!({"name": "two\nlines"}),
+            StatusCode::BAD_REQUEST,
+            "invalid_room_name",
+        ),
+        (
+            json!({"name": 5}),
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        ),
+    ];
+    for (body, status, expected) in bad {
+        let (got, answer) = t.patch(&path, &ALICE, body.clone()).await;
+        assert_eq!(
+            (got, code(&answer)),
+            (status, expected),
+            "{body} -> {answer}"
+        );
+    }
+    let (_, answer) = t
+        .patch(
+            &path,
+            &ALICE,
+            json!({"join": {"mode": "only", "accounts": ["si:nobody", "c:ghost"]}}),
+        )
+        .await;
+    let message = answer["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("si:nobody") && message.contains("c:ghost"),
+        "{message}"
+    );
+    let many: Vec<String> = (0..1001).map(|i| format!("si:a{i}")).collect();
+    let (status, answer) = t
+        .patch(
+            &path,
+            &ALICE,
+            json!({"join": {"mode": "only", "accounts": many}}),
+        )
+        .await;
+    assert_eq!(
+        (status, code(&answer)),
+        (StatusCode::BAD_REQUEST, "too_many_accounts")
+    );
+    let resp = reqwest::Client::new()
+        .post(format!("{}/v1/rooms", t.base))
+        .bearer_auth(t.token(&ALICE))
+        .body("{not json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 400);
+    let answer: Value = resp.json().await.unwrap();
+    assert_eq!(code(&answer), "invalid_request");
+
+    // Delete: owner only, then gone.
+    let (status, _) = t
+        .api(Method::DELETE, &path, Some(&t.token(&BOB)), None)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = t
+        .api(Method::DELETE, &path, Some(&t.token(&ALICE)), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = t.get(&path, &ALICE).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    t.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rooms_per_owner_limit() {
+    let t = TestServer::start_with(|c| c.max_rooms_per_owner = 2).await;
+    t.create_room(&ALICE, json!({})).await;
+    t.create_room(&ALICE, json!({})).await;
+    let (status, body) = t
+        .api(
+            Method::POST,
+            "/v1/rooms",
+            Some(&t.token(&ALICE)),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(
+        (status, code(&body)),
+        (StatusCode::CONFLICT, "too_many_rooms")
+    );
+    t.create_room(&BOB, json!({})).await;
+    t.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn state_file_round_trip() {
+    let accounts = FakeAccounts::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("rooms.json");
+    let mut config = test_config(&accounts.url, dir.path());
+    config.state_file = Some(state.clone());
+    let t = TestServer::start_config(accounts, dir, config.clone()).await;
+    let a = t
+        .create_room(
+            &ALICE,
+            json!({"name": "kept", "join": {"mode": "only", "accounts": ["c:bob"]}}),
+        )
+        .await;
+    let b = t
+        .create_room(&BOB, json!({"join": {"mode": "everyone"}}))
+        .await;
+    let doomed = t.create_room(&BOB, json!({})).await;
+    let (status, _) = t
+        .api(
+            Method::DELETE,
+            &format!("/v1/rooms/{}", doomed.id),
+            Some(&t.token(&BOB)),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (accounts, dir) = t.stop().await;
+
+    let saved = std::fs::read_to_string(&state).unwrap();
+    assert!(saved.contains(&a.id.to_string()) && saved.contains(&b.id.to_string()));
+    assert!(!saved.contains(&doomed.id.to_string()));
+    assert!(
+        !saved.contains("c:bob") && !saved.contains("si:alice"),
+        "uuids only: {saved}"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&state).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    let t = TestServer::start_config(accounts, dir, config).await;
+    let (_, body) = t.get(&format!("/v1/rooms/{}", a.id), &BOB).await;
+    let again: Room = serde_json::from_value(body).unwrap();
+    assert_eq!(again.name, "kept");
+    assert_eq!(again.join, a.join);
+    assert_eq!(again.created_at, a.created_at);
+    assert_eq!(again.owner, a.owner);
+    let (_, body) = t.get("/v1/rooms", &BOB).await;
+    let list: RoomList = serde_json::from_value(body).unwrap();
+    assert_eq!(list.rooms.iter().map(|r| r.id).collect::<Vec<_>>(), [b.id]);
+    t.stop().await;
+}
+
+/// The real binary in dev mode, with Silicon Accounts unreachable: it starts, serves
+/// /healthz and /v1/meta, and stops cleanly on SIGTERM (writing the state file).
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_starts_in_dev_mode_and_stops_on_sigterm() {
+    let dir = tempfile::tempdir().unwrap();
+    let http_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let quic_port = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let cert = dir.path().join("cert.pem");
+    let state = dir.path().join("state.json");
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_stream-server"))
+        .env_clear()
+        .env("STREAM_DEV", "1")
+        .env("STREAM_HTTP_ADDR", format!("127.0.0.1:{http_port}"))
+        .env("STREAM_QUIC_ADDR", format!("127.0.0.1:{quic_port}"))
+        .env("STREAM_DEV_CERT_OUT", &cert)
+        .env("STREAM_STATE_FILE", &state)
+        .env("ACCOUNTS_URL", "http://127.0.0.1:9")
+        .env("RUST_LOG", "warn")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let http = reqwest::Client::new();
+    let base = format!("http://127.0.0.1:{http_port}");
+    let mut healthy = false;
+    for _ in 0..100 {
+        if let Ok(resp) = http.get(format!("{base}/healthz")).send().await
+            && resp.text().await.unwrap() == "ok"
+        {
+            healthy = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(healthy, "the server did not come up");
+    let meta: Meta = http
+        .get(format!("{base}/v1/meta"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(meta.quic.port, quic_port);
+    assert_eq!(meta.accounts_url, "http://127.0.0.1:9");
+    assert!(
+        std::fs::read_to_string(&cert)
+            .unwrap()
+            .contains("BEGIN CERTIFICATE")
+    );
+    // Accounts is unreachable: signed-in calls say so with 503.
+    let resp = http
+        .get(format!("{base}/v1/me"))
+        .bearer_auth("eyJhbGciOiJFZERTQSIsImtpZCI6ImsxIn0.e30.c2ln")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 503);
+
+    let pid = child.id().unwrap().to_string();
+    let killed = std::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
+        .await
+        .expect("no exit after SIGTERM")
+        .unwrap();
+    assert!(status.success(), "{status:?}");
+    assert!(
+        std::fs::read_to_string(&state)
+            .unwrap()
+            .contains("\"rooms\"")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn jwks_rotation_refetches_at_most_once_per_interval() {
+    // Default interval (30 s): right after a fetch, a new key is not picked up yet.
+    let t = TestServer::start().await;
+    assert_eq!(t.get("/v1/me", &ALICE).await.0, StatusCode::OK);
+    assert_eq!(t.accounts.jwks_fetches(), 1);
+    assert_eq!(t.get("/v1/me", &BOB).await.0, StatusCode::OK);
+    assert_eq!(t.accounts.jwks_fetches(), 1, "the key set is cached");
+    t.accounts.add_key("k3", 3);
+    let rotated = t.accounts.mint_key(&ALICE, 3, "k3");
+    let (status, _) = t.api(Method::GET, "/v1/me", Some(&rotated), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        t.accounts.jwks_fetches(),
+        1,
+        "no refetch within the interval"
+    );
+    t.stop().await;
+
+    // Once the interval has passed, an unknown key triggers exactly one refetch.
+    let t = TestServer::start_with(|c| c.jwks_refetch_interval = Duration::from_millis(100)).await;
+    assert_eq!(t.get("/v1/me", &ALICE).await.0, StatusCode::OK);
+    t.accounts.add_key("k3", 3);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let rotated = t.accounts.mint_key(&ALICE, 3, "k3");
+    let (status, body) = t.api(Method::GET, "/v1/me", Some(&rotated), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(t.accounts.jwks_fetches(), 2);
+    let (status, _) = t.api(Method::GET, "/v1/me", Some(&rotated), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = t
+        .api(
+            Method::GET,
+            "/v1/me",
+            Some(&t.accounts.foreign_token(&BOB)),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(t.accounts.jwks_fetches(), 2, "still within the interval");
+    t.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cors_lets_any_origin_call_with_a_bearer_token() {
+    let t = TestServer::start().await;
+    let http = reqwest::Client::new();
+    let preflight = http
+        .request(Method::OPTIONS, format!("{}/v1/rooms/x", t.base))
+        .header("origin", "https://app.example")
+        .header("access-control-request-method", "PATCH")
+        .header(
+            "access-control-request-headers",
+            "authorization,content-type",
+        )
+        .send()
+        .await
+        .unwrap();
+    assert!(preflight.status().is_success(), "{}", preflight.status());
+    let h = preflight.headers();
+    assert_eq!(h["access-control-allow-origin"], "*");
+    let methods = h["access-control-allow-methods"]
+        .to_str()
+        .unwrap()
+        .to_ascii_uppercase();
+    for m in ["GET", "POST", "PATCH", "DELETE", "OPTIONS"] {
+        assert!(methods.contains(m), "{methods}");
+    }
+    let headers = h["access-control-allow-headers"]
+        .to_str()
+        .unwrap()
+        .to_ascii_lowercase();
+    assert!(headers.contains("authorization"), "{headers}");
+    assert!(headers.contains("content-type"), "{headers}");
+    assert!(h.get("access-control-allow-credentials").is_none());
+    // Real requests (errors too) carry the origin header.
+    let resp = http
+        .get(format!("{}/v1/me", t.base))
+        .header("origin", "https://app.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 401);
+    assert_eq!(resp.headers()["access-control-allow-origin"], "*");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unknown_account_hints_fit_ids_and_uuids() {
+    let t = TestServer::start().await;
+    let rule = |accounts: Value| json!({"join": {"mode": "only", "accounts": accounts}});
+    let hint = |body: &Value| {
+        body["error"]["hint"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let (status, body) = t
+        .api(
+            Method::POST,
+            "/v1/rooms",
+            Some(&t.token(&ALICE)),
+            Some(rule(json!(["si:nobody"]))),
+        )
+        .await;
+    assert_eq!(
+        (status, code(&body)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "unknown_account")
+    );
+    assert!(hint(&body).contains("ids"), "{body}");
+    assert!(!hint(&body).contains("Check the uuids"), "{body}");
+    let (_, body) = t
+        .api(
+            Method::POST,
+            "/v1/rooms",
+            Some(&t.token(&ALICE)),
+            Some(rule(json!([Uuid::from_u128(42).to_string()]))),
+        )
+        .await;
+    assert_eq!(code(&body), "unknown_account");
+    assert!(hint(&body).starts_with("Check the uuids"), "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn documented_method_and_body_size_errors() {
+    let t = TestServer::start().await;
+    // PROTOCOL.md §11: an unsupported method is 405 invalid_request.
+    let (status, body) = t
+        .api(Method::PUT, "/v1/rooms", Some(&t.token(&ALICE)), None)
+        .await;
+    assert_eq!(
+        (status, code(&body)),
+        (StatusCode::METHOD_NOT_ALLOWED, "invalid_request")
+    );
+    // §10: JSON bodies are at most 256 KiB (413 payload_too_large).
+    let (status, body) = t
+        .api(
+            Method::POST,
+            "/v1/rooms",
+            Some(&t.token(&ALICE)),
+            Some(json!({"name": "x".repeat(300 * 1024)})),
+        )
+        .await;
+    assert_eq!(
+        (status, code(&body)),
+        (StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn missing_app_credentials_fail_closed() {
+    let t = TestServer::start_with(|c| c.accounts_app_secret = None).await;
+    let (status, body) = t
+        .api(Method::GET, "/v1/me", Some(&t.token(&ALICE)), None)
+        .await;
+    assert_eq!(
+        (status, code(&body)),
+        (StatusCode::SERVICE_UNAVAILABLE, "accounts_unavailable")
+    );
+    t.stop().await;
+}
+
+/// A room created while the server is shutting down is either refused (503
+/// `server_shutdown`) or in the final state file: a 201 for a room that is gone after the
+/// restart must not happen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_create_in_flight_at_shutdown_is_saved_or_refused() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let accounts = FakeAccounts::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("rooms.json");
+    let mut config = test_config(&accounts.url, dir.path());
+    config.state_file = Some(state.clone());
+    let t = TestServer::start_config(accounts, dir, config).await;
+    // Verify one token first, so the late request does not wait for the JWKS.
+    t.create_room(&ALICE, json!({})).await;
+    let body = br#"{"name":"late"}"#;
+    let head = format!(
+        "POST /v1/rooms HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        t.token(&ALICE),
+        body.len()
+    );
+    let mut tcp = tokio::net::TcpStream::connect(t.base.trim_start_matches("http://"))
+        .await
+        .unwrap();
+    tcp.write_all(head.as_bytes()).await.unwrap();
+    tcp.write_all(&body[..3]).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let stop = tokio::spawn(t.stop());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    tcp.write_all(&body[3..]).await.unwrap();
+    let mut response = Vec::new();
+    let _ = tokio::time::timeout(WAIT, tcp.read_to_end(&mut response)).await;
+    let response = String::from_utf8_lossy(&response).into_owned();
+    // Keep the temp dir alive while the state file is read.
+    let (_accounts, _dir) = stop.await.unwrap();
+    let saved = std::fs::read_to_string(&state).unwrap();
+    let status = response.lines().next().unwrap_or_default();
+    if status.contains(" 201 ") {
+        let room: Value =
+            serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap_or_default()).unwrap();
+        let id = room["id"].as_str().unwrap();
+        assert!(saved.contains(id), "answered 201 but not saved: {saved}");
+    } else {
+        assert!(status.contains(" 503 "), "{response}");
+        assert!(response.contains("server_shutdown"), "{response}");
+        assert!(!saved.contains("late"), "{saved}");
+    }
+}
+
+/// A raw TCP connection to the HTTP listener.
+async fn raw_http(t: &TestServer) -> tokio::net::TcpStream {
+    tokio::net::TcpStream::connect(t.base.trim_start_matches("http://"))
+        .await
+        .unwrap()
+}
+
+/// Everything the server sends until it closes the connection; `None` if it is still open
+/// after `wait`.
+async fn read_until_closed(tcp: &mut tokio::net::TcpStream, wait: Duration) -> Option<String> {
+    use tokio::io::AsyncReadExt;
+    let mut got = Vec::new();
+    tokio::time::timeout(wait, tcp.read_to_end(&mut got))
+        .await
+        .ok()
+        .map(|_| String::from_utf8_lossy(&got).into_owned())
+}
+
+/// Connections that never send a request head, send it too slowly, or sit idle after a
+/// request are closed after `http_header_timeout`, before any token is checked (SECU-2).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slow_or_idle_http_connections_are_closed() {
+    use tokio::io::AsyncWriteExt;
+    let t = TestServer::start_with(|c| c.http_header_timeout = Duration::from_millis(300)).await;
+    let mut silent = raw_http(&t).await;
+    let mut slow = raw_http(&t).await;
+    slow.write_all(b"GET /healthz HTTP/1.1\r\nHost: test\r\n")
+        .await
+        .unwrap();
+    let mut idle = raw_http(&t).await;
+    idle.write_all(b"GET /healthz HTTP/1.1\r\nHost: test\r\n\r\n")
+        .await
+        .unwrap();
+    let wait = Duration::from_secs(3);
+    assert!(
+        read_until_closed(&mut silent, wait).await.is_some(),
+        "a connection that never sent a request stayed open"
+    );
+    assert!(
+        read_until_closed(&mut slow, wait).await.is_some(),
+        "a connection with an unfinished request head stayed open"
+    );
+    let answered = read_until_closed(&mut idle, wait)
+        .await
+        .expect("an idle keep-alive connection stayed open");
+    assert!(answered.starts_with("HTTP/1.1 200 "), "{answered}");
+    // Ordinary requests are unaffected.
+    let (status, _) = t.api(Method::GET, "/healthz", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    t.stop().await;
+}
+
+/// A request body that does not arrive in full within `http_body_timeout` is answered 408,
+/// both for JSON bodies and for HTTP send (SECU-2). Without a valid token the body is not
+/// waited for at all: 401 at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slow_request_bodies_are_answered_408() {
+    use tokio::io::AsyncWriteExt;
+    let t = TestServer::start_with(|c| c.http_body_timeout = Duration::from_millis(300)).await;
+    let room = t
+        .create_room(&ALICE, json!({"join": {"mode": "everyone"}}))
+        .await;
+    let token = t.token(&ALICE);
+    let requests = [
+        // No token: answered before the body is read.
+        ("POST /v1/rooms HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n".to_owned(), "401", "unauthorized", false),
+        (format!("POST /v1/rooms HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n"), "408", "invalid_request", true),
+        (format!("POST /v1/rooms/{}/send?track=feed HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {token}\r\nContent-Length: 1000\r\n\r\n", room.id), "408", "invalid_request", true),
+    ];
+    for (head, status, code, waits) in requests {
+        let mut tcp = raw_http(&t).await;
+        tcp.write_all(head.as_bytes()).await.unwrap();
+        tcp.write_all(b"{\"name\":").await.unwrap();
+        let started = tokio::time::Instant::now();
+        let answer = read_until_closed(&mut tcp, Duration::from_secs(3))
+            .await
+            .unwrap_or_else(|| panic!("no answer to a stalled body: {head}"));
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {status} ")),
+            "{answer}"
+        );
+        assert!(answer.contains(code), "{answer}");
+        assert_eq!(
+            started.elapsed() >= Duration::from_millis(250),
+            waits,
+            "{status} came at the wrong time (the body deadline is 300 ms)"
+        );
+    }
+    // A body that arrives in time is fine.
+    let (status, body) = t
+        .http_send(&ALICE, room.id, "track=feed", None, b"on time".to_vec())
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    t.stop().await;
+}
+
+/// Plain HTTP connections are capped (`max_http_connections`, counted apart from QUIC and
+/// WebSocket): over the cap, a connection gets 503 `server_busy` and is closed (SECU-2).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_connections_over_the_cap_are_refused() {
+    let t = TestServer::start_with(|c| c.max_http_connections = 2).await;
+    let first = raw_http(&t).await;
+    let _second = raw_http(&t).await;
+    let mut third = raw_http(&t).await;
+    let answer = read_until_closed(&mut third, Duration::from_secs(3))
+        .await
+        .expect("the connection over the cap stayed open");
+    assert!(answer.starts_with("HTTP/1.1 503 "), "{answer}");
+    assert!(answer.contains("server_busy"), "{answer}");
+    // A closed connection frees its place.
+    drop(first);
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let ok = reqwest::Client::new()
+            .get(format!("{}/healthz", t.base))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success());
+        if ok {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no place came free");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    t.stop().await;
+}
+
+/// While the server shuts down every room is closed; a room call still in flight then gets
+/// 503 `server_shutdown`, not a 404 that would read as "the room is gone".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn room_calls_during_shutdown_answer_503_not_404() {
+    use tokio::io::AsyncWriteExt;
+    let t = TestServer::start().await;
+    let room = t.create_room(&ALICE, json!({})).await;
+    let body = br#"{"name":"renamed"}"#;
+    let head = format!(
+        "PATCH /v1/rooms/{} HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        room.id,
+        t.token(&ALICE),
+        body.len()
+    );
+    let mut tcp = raw_http(&t).await;
+    tcp.write_all(head.as_bytes()).await.unwrap();
+    tcp.write_all(&body[..3]).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let stop = tokio::spawn(t.stop());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    tcp.write_all(&body[3..]).await.unwrap();
+    let answer = read_until_closed(&mut tcp, WAIT)
+        .await
+        .expect("no answer to the PATCH");
+    assert!(answer.starts_with("HTTP/1.1 503 "), "{answer}");
+    assert!(answer.contains("server_shutdown"), "{answer}");
+    stop.await.unwrap();
+}

@@ -1,0 +1,2013 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Silicon Stream",
+    "version": "1",
+    "description": "Use the access token for silicon-stream issued by Accounts to your Interface. Browser requests use bearer authentication and credentials: omit. No webhook is required for Ting."
+  },
+  "servers": [
+    {
+      "url": "https://api.stream.teamofsilicons.com"
+    }
+  ],
+  "externalDocs": {
+    "url": "https://api.stream.teamofsilicons.com/v1/interface.md"
+  },
+  "security": [
+    {
+      "streamBearer": []
+    }
+  ],
+  "paths": {
+    "/v1/interface.md": {
+      "get": {
+        "operationId": "interfaceGuide",
+        "summary": "Frontend integration guide",
+        "responses": {
+          "200": {
+            "description": "Frontend integration guide",
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/v1/protocol.md": {
+      "get": {
+        "operationId": "wireProtocol",
+        "summary": "WebSocket and QUIC wire specification",
+        "responses": {
+          "200": {
+            "description": "WebSocket and QUIC wire specification",
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "operationId": "openApi",
+        "summary": "HTTP API contract",
+        "responses": {
+          "200": {
+            "description": "HTTP API contract",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/healthz": {
+      "get": {
+        "operationId": "health",
+        "summary": "Relay health",
+        "responses": {
+          "200": {
+            "description": "Relay health",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/v1/meta": {
+      "get": {
+        "operationId": "getMeta",
+        "summary": "Discover limits and transports",
+        "responses": {
+          "200": {
+            "description": "Discover limits and transports",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Meta"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/v1/me": {
+      "get": {
+        "operationId": "getAccount",
+        "summary": "Read the signed-in account",
+        "responses": {
+          "200": {
+            "description": "Read the signed-in account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Account"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/organizations": {
+      "get": {
+        "operationId": "listOrganizations",
+        "summary": "Read current organization membership and team share targets",
+        "responses": {
+          "200": {
+            "description": "Read current organization membership and team share targets",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Organizations"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/rooms": {
+      "get": {
+        "operationId": "listRooms",
+        "summary": "List owned rooms and optional shared rooms",
+        "responses": {
+          "200": {
+            "description": "List owned rooms and optional shared rooms",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "rooms": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Room"
+                      }
+                    }
+                  },
+                  "required": [
+                    "rooms"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "include",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "shared"
+              ]
+            },
+            "required": false,
+            "in": "query"
+          }
+        ]
+      },
+      "post": {
+        "operationId": "createRoom",
+        "summary": "Create a personal or organization-owned room",
+        "responses": {
+          "201": {
+            "description": "Create a personal or organization-owned room",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Room"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoomInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/rooms/{room}": {
+      "get": {
+        "operationId": "getRoom",
+        "summary": "Read a room with its members and tracks",
+        "responses": {
+          "200": {
+            "description": "Read a room with its members and tracks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Room"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "room",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "in": "path"
+          }
+        ]
+      },
+      "patch": {
+        "operationId": "updateRoom",
+        "summary": "Change room settings, access rules or team grants",
+        "responses": {
+          "200": {
+            "description": "Change room settings, access rules or team grants",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Room"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "room",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoomInput"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteRoom",
+        "summary": "Close sessions and delete a managed room",
+        "responses": {
+          "204": {
+            "description": "Close sessions and delete a managed room"
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "room",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "in": "path"
+          }
+        ]
+      }
+    },
+    "/v1/rooms/{room}/send": {
+      "post": {
+        "operationId": "sendFrame",
+        "summary": "Publish one frame",
+        "responses": {
+          "202": {
+            "description": "Publish one frame",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "track": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "delivered_to": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "track",
+                    "delivered_to"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "room",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "in": "path"
+          },
+          {
+            "name": "track",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,64}$"
+            },
+            "required": true,
+            "in": "query"
+          },
+          {
+            "name": "mode",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "reliable",
+                "lossy"
+              ]
+            },
+            "required": false,
+            "in": "query"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "*/*": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/rooms/{room}/ws": {
+      "get": {
+        "operationId": "joinWebSocket",
+        "summary": "Upgrade to a live room connection",
+        "responses": {
+          "101": {
+            "description": "Upgrade to a live room connection"
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "room",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "in": "path"
+          }
+        ],
+        "security": [],
+        "description": "Send the Stream token in the first hello message. See https://api.stream.teamofsilicons.com/v1/protocol.md for control messages, track frames, renewal and close events."
+      }
+    },
+    "/v1/people": {
+      "get": {
+        "operationId": "searchPeople",
+        "summary": "Suggest Carbon and Silicon accounts",
+        "responses": {
+          "200": {
+            "description": "Suggest Carbon and Silicon accounts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Person"
+                      }
+                    },
+                    "total": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "offset": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "items",
+                    "total",
+                    "offset",
+                    "limit"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "q",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "in": "query"
+          },
+          {
+            "name": "room",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": false,
+            "in": "query"
+          },
+          {
+            "name": "contacts",
+            "schema": {
+              "type": "boolean"
+            },
+            "required": false,
+            "in": "query"
+          },
+          {
+            "name": "saved_only",
+            "schema": {
+              "type": "boolean"
+            },
+            "required": false,
+            "in": "query"
+          },
+          {
+            "name": "offset",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": false,
+            "in": "query"
+          },
+          {
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "required": false,
+            "in": "query"
+          }
+        ]
+      }
+    },
+    "/v1/people/resolve": {
+      "get": {
+        "operationId": "resolvePerson",
+        "summary": "Read a profile with optional saved name and picture",
+        "responses": {
+          "200": {
+            "description": "Read a profile with optional saved name and picture",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Person"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "schema": {
+              "type": "string"
+            },
+            "required": true,
+            "in": "query"
+          },
+          {
+            "name": "contacts",
+            "schema": {
+              "type": "boolean"
+            },
+            "required": false,
+            "in": "query"
+          }
+        ]
+      }
+    },
+    "/v1/contacts": {
+      "get": {
+        "operationId": "listContacts",
+        "summary": "List saved contacts for the current account",
+        "responses": {
+          "200": {
+            "description": "List saved contacts for the current account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Contact"
+                      }
+                    },
+                    "total": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "offset": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "limit": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "items",
+                    "total",
+                    "offset",
+                    "limit"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "q",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "in": "query"
+          },
+          {
+            "name": "kind",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "carbon",
+                "silicon"
+              ]
+            },
+            "required": false,
+            "in": "query"
+          },
+          {
+            "name": "trust",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 255
+            },
+            "required": false,
+            "in": "query"
+          },
+          {
+            "name": "offset",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": false,
+            "in": "query"
+          },
+          {
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            },
+            "required": false,
+            "in": "query"
+          }
+        ]
+      },
+      "post": {
+        "operationId": "saveContact",
+        "summary": "Save the complete contact snapshot and trust level",
+        "responses": {
+          "200": {
+            "description": "Save the complete contact snapshot and trust level",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Contact"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContactInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/contacts/{uuid}": {
+      "get": {
+        "operationId": "getContact",
+        "summary": "Read one saved contact",
+        "responses": {
+          "200": {
+            "description": "Read one saved contact",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Contact"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "uuid",
+            "schema": {
+              "type": "string",
+              "description": "Permanent Accounts subject, including case-sensitive legacy IDs."
+            },
+            "required": true,
+            "in": "path"
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "removeContact",
+        "summary": "Remove one saved contact",
+        "responses": {
+          "204": {
+            "description": "Remove one saved contact"
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "uuid",
+            "schema": {
+              "type": "string",
+              "description": "Permanent Accounts subject, including case-sensitive legacy IDs."
+            },
+            "required": true,
+            "in": "path"
+          }
+        ]
+      }
+    },
+    "/v1/contacts/photos/{photo}": {
+      "get": {
+        "operationId": "getContactPhoto",
+        "summary": "Read a private contact picture",
+        "responses": {
+          "200": {
+            "description": "Read a private contact picture",
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "photo",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "in": "path"
+          }
+        ]
+      }
+    },
+    "/v1/notifications": {
+      "get": {
+        "operationId": "notificationInfo",
+        "summary": "Discover the Ting invitation type",
+        "responses": {
+          "200": {
+            "description": "Discover the Ting invitation type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "ting_api_url": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "app_id": {
+                      "type": "string"
+                    },
+                    "invitation_type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "ting_api_url",
+                    "app_id",
+                    "invitation_type"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/v1/notifications/enable": {
+      "post": {
+        "operationId": "enableInvitations",
+        "summary": "Enable Ting invitations for this account",
+        "responses": {
+          "200": {
+            "description": "Enable Ting invitations for this account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/rooms/{room}/invitations": {
+      "post": {
+        "operationId": "invite",
+        "summary": "Send an account, receiver or team invitation via Ting",
+        "responses": {
+          "200": {
+            "description": "Send an account, receiver or team invitation via Ting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteReceipt"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "room",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "required": true,
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Invitation"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "streamBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    },
+    "schemas": {
+      "Account": {
+        "type": "object",
+        "properties": {
+          "uuid": {
+            "type": "string",
+            "description": "Permanent Accounts subject, including case-sensitive legacy IDs."
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "carbon",
+              "silicon"
+            ]
+          }
+        },
+        "required": [
+          "uuid",
+          "id",
+          "kind"
+        ]
+      },
+      "RuleInput": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "everyone"
+                ]
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "only",
+                  "except"
+                ]
+              },
+              "accounts": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 1000
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          }
+        ]
+      },
+      "Rule": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "everyone"
+                ]
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "only",
+                  "except"
+                ]
+              },
+              "accounts": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Account"
+                },
+                "maxItems": 1000
+              }
+            },
+            "required": [
+              "mode"
+            ]
+          }
+        ]
+      },
+      "OrganizationRoom": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "teams": {
+            "type": "object",
+            "maxProperties": 256,
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "read",
+                "write"
+              ]
+            }
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "RoomInput": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "organization": {
+            "$ref": "#/components/schemas/OrganizationRoom"
+          },
+          "join": {
+            "$ref": "#/components/schemas/RuleInput"
+          },
+          "send": {
+            "$ref": "#/components/schemas/RuleInput"
+          }
+        },
+        "required": []
+      },
+      "Member": {
+        "type": "object",
+        "properties": {
+          "uuid": {
+            "type": "string",
+            "description": "Permanent Accounts subject, including case-sensitive legacy IDs."
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "carbon",
+              "silicon"
+            ]
+          },
+          "session": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "can_send": {
+            "type": "boolean"
+          },
+          "receive": {
+            "type": "boolean"
+          },
+          "via": {
+            "type": "string",
+            "enum": [
+              "quic",
+              "ws",
+              "http",
+              "unknown"
+            ]
+          }
+        },
+        "required": [
+          "uuid",
+          "id",
+          "kind",
+          "session",
+          "can_send",
+          "receive",
+          "via"
+        ]
+      },
+      "Track": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "reliable",
+              "lossy"
+            ]
+          },
+          "content_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sender": {
+            "$ref": "#/components/schemas/Account"
+          },
+          "via": {
+            "type": "string",
+            "enum": [
+              "quic",
+              "ws",
+              "http",
+              "unknown"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "mode",
+          "content_type",
+          "session",
+          "sender",
+          "via"
+        ]
+      },
+      "Room": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "$ref": "#/components/schemas/Account"
+          },
+          "organization": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OrganizationRoom"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "join": {
+            "$ref": "#/components/schemas/Rule"
+          },
+          "send": {
+            "$ref": "#/components/schemas/Rule"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "live": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "members": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "tracks": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "members",
+                  "tracks"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "members": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/Member"
+                    }
+                  },
+                  "tracks": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/Track"
+                    }
+                  }
+                },
+                "required": [
+                  "members",
+                  "tracks"
+                ]
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "owner",
+          "join",
+          "send",
+          "created_at",
+          "updated_at",
+          "live"
+        ]
+      },
+      "Meta": {
+        "type": "object",
+        "properties": {
+          "app_id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "accounts_url": {
+            "type": "string"
+          },
+          "ws_path": {
+            "type": "string"
+          },
+          "quic": {
+            "type": "object",
+            "properties": {
+              "host": {
+                "type": "string"
+              },
+              "port": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "alpn": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "host",
+              "port",
+              "alpn"
+            ]
+          },
+          "limits": {
+            "type": "object",
+            "properties": {
+              "max_frame_bytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "max_tracks_per_session": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "max_members": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "max_rooms_per_owner": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "max_frame_bytes",
+              "max_tracks_per_session",
+              "max_members",
+              "max_rooms_per_owner"
+            ]
+          }
+        },
+        "required": [
+          "app_id",
+          "version",
+          "accounts_url",
+          "ws_path",
+          "quic",
+          "limits"
+        ]
+      },
+      "Person": {
+        "type": "object",
+        "properties": {
+          "uuid": {
+            "type": "string",
+            "description": "Permanent Accounts subject, including case-sensitive legacy IDs."
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "carbon",
+              "silicon"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "account_name": {
+            "type": "string"
+          },
+          "pfp_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "photo_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trust": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          }
+        },
+        "required": [
+          "uuid",
+          "id",
+          "kind",
+          "name",
+          "account_name",
+          "pfp_url",
+          "photo_id",
+          "trust"
+        ]
+      },
+      "ContactInput": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Up to 200 UTF-8 bytes."
+          },
+          "trust": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 255
+          },
+          "note": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "photo_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "birthday_month": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 12
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "birthday_day": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 31
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "birthday_year": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "trust"
+        ]
+      },
+      "Contact": {
+        "type": "object",
+        "properties": {
+          "uuid": {
+            "type": "string",
+            "description": "Permanent Accounts subject, including case-sensitive legacy IDs."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Up to 200 UTF-8 bytes."
+          },
+          "trust": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 255
+          },
+          "note": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "photo_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "birthday_month": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 12
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "birthday_day": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 31
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "birthday_year": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "account": {
+            "type": "object",
+            "properties": {
+              "uuid": {
+                "type": "string",
+                "description": "Permanent Accounts subject, including case-sensitive legacy IDs."
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "carbon",
+                  "silicon"
+                ]
+              },
+              "display_name": {
+                "type": "string"
+              },
+              "pfp_url": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "uuid",
+              "id",
+              "kind"
+            ]
+          },
+          "blocked": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "uuid",
+          "name",
+          "trust",
+          "account"
+        ]
+      },
+      "Organizations": {
+        "type": "object",
+        "properties": {
+          "account_uuid": {
+            "type": "string",
+            "description": "Permanent Accounts subject, including case-sensitive legacy IDs."
+          },
+          "organizations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "org_id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "capabilities": {
+                  "type": "object",
+                  "properties": {
+                    "admin": {
+                      "type": "boolean"
+                    },
+                    "owner": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "admin",
+                    "owner"
+                  ]
+                }
+              },
+              "required": [
+                "org_id",
+                "name",
+                "capabilities"
+              ]
+            }
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "share_targets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "organization",
+                    "team"
+                  ]
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "org_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "id",
+                "name",
+                "org_id"
+              ]
+            }
+          }
+        },
+        "required": [
+          "account_uuid",
+          "organizations",
+          "groups",
+          "share_targets"
+        ]
+      },
+      "Invitation": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "recipient": {
+            "type": "string",
+            "description": "Account ID, permanent UUID, or team:ORG/TEAM with a saved grant."
+          },
+          "ting_session_id": {
+            "type": "string",
+            "pattern": "^recv_[A-Za-z0-9_-]+$"
+          },
+          "from_session": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "message": {
+            "type": "string",
+            "description": "Up to 1000 UTF-8 bytes."
+          }
+        },
+        "required": [
+          "request_id",
+          "recipient"
+        ]
+      },
+      "TingReceipt": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "silent": {
+            "type": "boolean"
+          }
+        },
+        "required": []
+      },
+      "TeamReceipt": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "partial"
+            ]
+          },
+          "recipients": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "recipient": {
+                  "type": "string",
+                  "description": "Permanent Accounts subject, including case-sensitive legacy IDs."
+                },
+                "notification": {
+                  "$ref": "#/components/schemas/TingReceipt"
+                },
+                "error": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              },
+              "required": [
+                "recipient"
+              ]
+            }
+          }
+        },
+        "required": [
+          "status",
+          "recipients"
+        ]
+      },
+      "InviteReceipt": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "notification": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TeamReceipt"
+              },
+              {
+                "$ref": "#/components/schemas/TingReceipt"
+              }
+            ]
+          }
+        },
+        "required": [
+          "request_id",
+          "notification"
+        ]
+      },
+      "NotificationInfo": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "ting_api_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "app_id": {
+            "type": "string"
+          },
+          "invitation_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "ting_api_url",
+          "app_id",
+          "invitation_type"
+        ]
+      },
+      "ErrorDetail": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "hint": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ]
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorDetail"
+          }
+        },
+        "required": [
+          "error"
+        ]
+      }
+    }
+  }
+}

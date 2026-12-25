@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Codex Live</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e4e4df;
+    --accent: #2f6fde; --on-accent: #ffffff; --ok: #1f8a4c; --bad: #c2382f; --warn: #a76b00; --code: #f1f1ee;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141413; --panel: #1d1d1b; --ink: #ecece8; --muted: #9a9a93; --line: #2e2e2b;
+      --accent: #6d9cf0; --on-accent: #0d1b33; --ok: #4cc27f; --bad: #f0675e; --warn: #e0a640; --code: #262624;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; }
+  header { position: sticky; top: 0; z-index: 2; background: var(--bg); border-bottom: 1px solid var(--line); }
+  .bar { max-width: 860px; margin: 0 auto; padding: 14px 16px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 17px; margin: 0; font-weight: 650; }
+  .sub { color: var(--muted); font-size: 13px; }
+  .grow { flex: 1; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted);
+    border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; background: var(--panel); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.live { background: var(--ok); } .dot.busy { background: var(--accent); animation: pulse 1s infinite; }
+  .dot.off { background: var(--bad); }
+  @keyframes pulse { 50% { opacity: .35; } }
+  label.raw { font-size: 12.5px; color: var(--muted); display: inline-flex; gap: 5px; align-items: center; cursor: pointer; }
+
+  main { max-width: 860px; margin: 0 auto; padding: 16px 16px 150px; }
+  .empty { color: var(--muted); text-align: center; margin: 18vh 0; }
+  .empty b { color: var(--ink); }
+  .turn { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; margin: 0 0 16px; overflow: hidden; }
+  .turn-head { display: flex; gap: 12px; padding: 12px 14px; border-bottom: 1px solid var(--line); align-items: baseline; }
+  .turn-head .msg { flex: 1; white-space: pre-wrap; word-break: break-word; font-weight: 550; }
+  .timer { font: 13px var(--mono); color: var(--accent); white-space: nowrap; }
+  .turn.done .timer { color: var(--ok); } .turn.failed .timer { color: var(--bad); }
+  ol { list-style: none; margin: 0; padding: 6px 0; }
+  li { display: grid; grid-template-columns: 78px 1fr; gap: 10px; padding: 5px 14px; }
+  .t { font: 12px var(--mono); color: var(--muted); padding-top: 2px; text-align: right; }
+  .what { min-width: 0; }
+  .label { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; }
+  li.text .body { word-break: break-word; }
+  .para { white-space: pre-wrap; }
+  .para + .para, .para + pre, pre + .para { margin-top: 6px; }
+  code { font: 13px var(--mono); background: var(--code); padding: 1px 5px; border-radius: 5px; }
+  .link { text-decoration: underline; text-decoration-color: var(--muted); cursor: help; }
+  li.call .label { color: var(--accent); } li.end .label { color: var(--ok); }
+  li.error .label, li.error .body { color: var(--bad); } li.injected .label { color: var(--warn); }
+  pre { margin: 4px 0 0; padding: 8px 10px; background: var(--code); border-radius: 8px; font: 12.5px/1.45 var(--mono);
+    white-space: pre-wrap; word-break: break-word; max-height: 340px; overflow: auto; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+  .meta { color: var(--muted); font-size: 13px; }
+  .raw-json { display: none; opacity: .8; }
+  body.show-raw .raw-json { display: block; }
+
+  footer { position: fixed; bottom: 0; left: 0; right: 0; background: linear-gradient(transparent, var(--bg) 22%); padding-top: 26px; }
+  form { max-width: 860px; margin: 0 auto; padding: 0 16px 16px; display: flex; gap: 8px; }
+  textarea { flex: 1; resize: none; min-height: 48px; max-height: 180px; padding: 12px 14px; border-radius: 12px;
+    border: 1px solid var(--line); background: var(--panel); color: var(--ink); font: inherit; }
+  textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  button { border: 0; border-radius: 12px; padding: 0 18px; background: var(--accent); color: var(--on-accent); font: inherit; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .45; cursor: default; }
+  .hint { max-width: 860px; margin: -10px auto 0; padding: 0 16px 10px; color: var(--muted); font-size: 12px; }
+  @media (max-width: 560px) { li { grid-template-columns: 62px 1fr; padding: 5px 10px; } .sub { display: none; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <div>
+      <h1>Codex Live</h1>
+      <div class="sub">Codex via silicon omni, streamed through Silicon Stream</div>
+    </div>
+    <div class="grow"></div>
+    <span class="pill" id="model" hidden></span>
+    <span class="pill"><span class="dot" id="dot"></span><span id="conn">Connecting…</span></span>
+    <label class="raw"><input type="checkbox" id="raw"> raw events</label>
+  </div>
+</header>
+
+<main id="feed">
+  <div class="empty" id="empty"><b>Send Codex a message.</b><br>Everything it does streams here as it happens, from the moment you hit send to the moment the turn completes.</div>
+</main>
+
+<footer>
+  <form id="form">
+    <textarea id="input" rows="1" placeholder="Connecting…" disabled></textarea>
+    <button id="send" disabled>Send</button>
+  </form>
+  <div class="hint" id="hint">Enter sends · Shift+Enter for a new line · sending while Codex works lands mid-turn</div>
+</footer>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const RELIABLE = 2;
+let cfg = null, ws = null, promptTrack = null, current = null, retry = null;
+const tracks = new Map();
+const enc = new TextEncoder(), dec = new TextDecoder();
+
+// ---- Silicon Stream over WebSocket (docs/PROTOCOL.md §8) ----
+async function fetchConfig() {
+  const res = await fetch("/config", { cache: "no-store" });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+async function connect() {
+  clearTimeout(retry);
+  try { cfg = await fetchConfig(); } catch (e) { return offline("bridge unreachable"); }
+  setConn("Connecting…", "");
+  ws = new WebSocket(cfg.ws_url);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => send({ t: "hello", token: cfg.token, room: cfg.room, receive: true, client: "codex-live-web" });
+  ws.onmessage = (e) => typeof e.data === "string" ? control(JSON.parse(e.data)) : frame(e.data);
+  ws.onclose = (e) => offline(e.reason || "disconnected");
+}
+
+function offline(why) {
+  promptTrack = null;
+  composer(false, "Reconnecting…");
+  setConn("Offline: " + why + " (retrying)", "off");
+  retry = setTimeout(connect, 2000);
+}
+
+function send(msg) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg)); }
+
+function control(m) {
+  switch (m.t) {
+    case "welcome":
+      tracks.clear();
+      for (const t of m.tracks) tracks.set(t.id, t);
+      send({ t: "open_track", req: 1, name: "prompt", mode: "reliable", content_type: "text/plain" });
+      break;
+    case "track_opened":
+      tracks.set(m.track.id, m.track);
+      if (m.req === 1) { promptTrack = m.track.id; }
+      break;
+    case "track_closed": {
+      const t = tracks.get(m.track);
+      if (t) t.closed = true;
+      break;
+    }
+    case "kicked":
+      setConn("Kicked: " + m.message, "off");
+      break;
+    case "error":
+      console.warn("stream error", m);
+      break;
+  }
+  refreshState();
+}
+
+function frame(buf) {
+  const view = new DataView(buf);
+  const track = tracks.get(view.getUint32(1));
+  if (!track || track.name !== "codex") return;
+  let envelope;
+  try { envelope = JSON.parse(dec.decode(new Uint8Array(buf, 9))); } catch { return; }
+  onEnvelope(envelope);
+}
+
+function sendPrompt(text) {
+  const body = enc.encode(text);
+  const buf = new Uint8Array(9 + body.length);
+  const view = new DataView(buf.buffer);
+  view.setUint8(0, RELIABLE);
+  view.setUint32(1, promptTrack);
+  view.setUint32(5, 0);
+  buf.set(body, 9);
+  ws.send(buf);
+}
+
+// ---- state shown in the header and composer ----
+function bridgeOnline() {
+  for (const t of tracks.values()) if (t.name === "codex" && !t.closed) return true;
+  return false;
+}
+
+function refreshState() {
+  if (!ws || ws.readyState !== 1 || promptTrack === null) return;
+  if (!bridgeOnline()) { setConn("Live · Codex bridge offline", "off"); composer(false, "Waiting for the Codex bridge…"); return; }
+  const busy = current && !current.done;
+  setConn(busy ? "Codex is working" : "Live", busy ? "busy" : "live");
+  composer(true, busy ? "Add a follow-up (lands mid-turn)…" : "Message Codex…");
+}
+
+function setConn(text, kind) { $("conn").textContent = text; $("dot").className = "dot " + (kind || ""); }
+function composer(on, placeholder) { $("input").disabled = !on; $("send").disabled = !on; $("input").placeholder = placeholder; }
+
+// ---- the timeline ----
+function newTurn(text, t0) {
+  $("empty")?.remove();
+  const el = document.createElement("section");
+  el.className = "turn";
+  const head = document.createElement("div");
+  head.className = "turn-head";
+  const msg = document.createElement("div");
+  msg.className = "msg";
+  msg.textContent = text;
+  const timer = document.createElement("div");
+  timer.className = "timer";
+  timer.textContent = "0.0 s";
+  head.append(msg, timer);
+  const list = document.createElement("ol");
+  el.append(head, list);
+  $("feed").append(el);
+  return { el, list, timer, t0, done: false, lastKind: null, thinking: null };
+}
+
+function elapsed(turn) { return (performance.now() - turn.t0) / 1000; }
+
+function row(turn, kind, label, body, raw) {
+  const nearBottom = innerHeight + scrollY >= document.body.scrollHeight - 160;
+  const li = document.createElement("li");
+  li.className = kind;
+  const t = document.createElement("div");
+  t.className = "t";
+  t.textContent = "+" + elapsed(turn).toFixed(3) + "s";
+  const what = document.createElement("div");
+  what.className = "what";
+  const l = document.createElement("div");
+  l.className = "label";
+  l.textContent = label;
+  what.append(l);
+  if (body) what.append(body);
+  if (raw) {
+    const r = document.createElement("pre");
+    r.className = "raw-json";
+    r.textContent = JSON.stringify(raw, null, 2);
+    what.append(r);
+  }
+  li.append(t, what);
+  turn.list.append(li);
+  turn.lastKind = kind;
+  if (nearBottom) scrollTo({ top: document.body.scrollHeight });
+  return li;
+}
+
+const div = (cls, text) => { const d = document.createElement("div"); d.className = cls; d.textContent = text; return d; };
+
+// Just enough Markdown for agent replies: ``` fences, `code`, **bold**, [text](link).
+// Built from text nodes only, so nothing Codex says can become HTML.
+function markdown(text) {
+  const box = document.createElement("div");
+  box.className = "body";
+  const parts = text.split(/```[^\n]*\n?([\s\S]*?)```/);
+  parts.forEach((part, i) => {
+    if (i % 2 === 1) { box.append(pre(part.replace(/\n$/, ""))); return; }
+    part = part.replace(/^\n+|\n+$/g, "");
+    if (!part.trim()) return;
+    const p = document.createElement("div");
+    p.className = "para";
+    const re = /`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\(([^)\s]+)\)/g;
+    let last = 0, m;
+    while ((m = re.exec(part))) {
+      p.append(part.slice(last, m.index));
+      if (m[1] !== undefined) { const c = document.createElement("code"); c.textContent = m[1]; p.append(c); }
+      else if (m[2] !== undefined) { const b = document.createElement("b"); b.textContent = m[2]; p.append(b); }
+      else { const s = document.createElement("span"); s.className = "link"; s.textContent = m[3]; s.title = m[4]; p.append(s); }
+      last = re.lastIndex;
+    }
+    p.append(part.slice(last));
+    box.append(p);
+  });
+  return box;
+}
+const pre = (text) => { const p = document.createElement("pre"); p.textContent = text; return p; };
+
+function finish(turn, ok, note) {
+  turn.done = true;
+  turn.el.classList.add(ok ? "done" : "failed");
+  turn.timer.textContent = (ok ? "✓ " : "✕ ") + elapsed(turn).toFixed(2) + " s" + (note ? " · " + note : "");
+}
+
+function turnFor(text) {
+  if (!current || current.done) current = newTurn(text || "(a message from another window)", performance.now());
+  return current;
+}
+
+function onEnvelope(env) {
+  if (env.kind === "status") {
+    if (env.model) showModel(env.model);
+    return;
+  }
+  if (env.kind === "received") {
+    const turn = turnFor(env.text);
+    row(turn, "meta", "Bridge received it", div("meta", "from " + env.from + ", handing it to Codex"), env);
+  } else if (env.kind === "error") {
+    const turn = turnFor();
+    row(turn, "error", "Bridge error", div("body", env.message), env);
+    finish(turn, false);
+  } else if (env.kind === "event") {
+    onEvent(env.event);
+  }
+  refreshState();
+}
+
+function onEvent(e) {
+  const turn = turnFor(e.type === "start" ? e.text : "");
+  if (e.type !== "thinking") turn.thinking = null;
+  switch (e.type) {
+    case "start":
+      if (e.model) showModel(e.model);
+      row(turn, "meta", "Codex started", div("meta", [e.model, e.provider].filter(Boolean).join(" · ")), e);
+      break;
+    case "thinking":
+      if (turn.thinking) { turn.thinking.count++; turn.thinking.note.textContent = "reasoning (" + turn.thinking.count + ")"; break; }
+      { const note = div("meta", "reasoning"); row(turn, "meta", "Thinking", note, e); turn.thinking = { count: 1, note }; }
+      break;
+    case "text":
+      row(turn, "text", "Codex", markdown(e.text || ""), e);
+      break;
+    case "tool.call": {
+      const args = e.args || {};
+      if (Array.isArray(args.changes)) {
+        const box = document.createElement("div");
+        for (const c of args.changes) {
+          box.append(div("meta", ((c.kind && c.kind.type) || "edit") + " " + c.path), pre(c.diff || ""));
+        }
+        row(turn, "call", "Changes " + args.changes.length + " file" + (args.changes.length === 1 ? "" : "s"), box, e);
+        break;
+      }
+      const shown = typeof args.command === "string" ? args.command : JSON.stringify(args, null, 2);
+      row(turn, "call", e.tool === "shell" ? "Runs a command" : "Uses " + (e.tool || "a tool"), pre(shown), e);
+      break;
+    }
+    case "tool.result": {
+      const r = e.result;
+      if (r && typeof r === "object" && Array.isArray(r.changes)) {
+        const what = r.changes.map((c) => c.path.split("/").pop()).join(", ");
+        row(turn, r.status === "completed" ? "result" : "error", "File change " + (r.status || "done"), div("meta", what), e);
+        break;
+      }
+      const out = typeof r === "string" ? r : JSON.stringify(r, null, 2);
+      const lines = (out || "").split("\n").length;
+      const d = document.createElement("details");
+      if (lines <= 12) d.open = true;
+      const s = document.createElement("summary");
+      s.textContent = (e.ok === false ? "failed · " : "") + (out ? lines + " line" + (lines === 1 ? "" : "s") : "no output");
+      d.append(s, pre(out || ""));
+      row(turn, e.ok === false ? "error" : "result", (e.tool || "tool") + " output", d, e);
+      break;
+    }
+    case "injected":
+      row(turn, "injected", "Your follow-up landed mid-turn", div("body", e.text), e);
+      break;
+    case "error":
+      row(turn, "error", "Error" + (e.kind ? " (" + e.kind + ")" : ""), div("body", e.error || e.text || ""), e);
+      break;
+    case "end": {
+      const x = e.extra || {};
+      const usage = x.usage && x.usage.tokenUsage && x.usage.tokenUsage.last;
+      const bits = [];
+      if (x.status) bits.push(x.status);
+      if (typeof x.ms === "number") bits.push("Codex: " + (x.ms / 1000).toFixed(2) + " s");
+      if (usage && usage.totalTokens) bits.push(usage.totalTokens.toLocaleString() + " tokens");
+      const ok = !x.status || x.status === "completed";
+      row(turn, ok ? "end" : "error", ok ? "Completed" : "Ended", div("meta", bits.join(" · ")), e);
+      finish(turn, ok, usage && usage.totalTokens ? usage.totalTokens.toLocaleString() + " tokens" : "");
+      break;
+    }
+    default:
+      row(turn, "meta", e.type, e.text ? div("meta", e.text) : null, e);
+  }
+}
+
+function showModel(model) { const m = $("model"); m.hidden = false; m.textContent = model; }
+
+// live timer for the running turn
+setInterval(() => { if (current && !current.done) current.timer.textContent = elapsed(current).toFixed(1) + " s"; }, 100);
+
+// keep the page's sign-in fresh: the bridge renews it; hand the new one to the live session
+setInterval(async () => {
+  try {
+    const next = await fetchConfig();
+    if (cfg && next.token !== cfg.token) send({ t: "reauth", token: next.token });
+    cfg = next;
+  } catch {}
+}, 120000);
+
+// ---- composer ----
+$("form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const text = $("input").value.trim();
+  if (!text || promptTrack === null) return;
+  if (current && !current.done) {
+    row(current, "injected", "You sent a follow-up", div("body", text));
+  } else {
+    current = newTurn(text, performance.now());
+    row(current, "meta", "You sent it", div("meta", "on the prompt track of room " + cfg.room.slice(0, 8) + "…"));
+  }
+  sendPrompt(text);
+  $("input").value = "";
+  autosize();
+  refreshState();
+});
+$("input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("form").requestSubmit(); }
+});
+function autosize() { const t = $("input"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 180) + "px"; }
+$("input").addEventListener("input", autosize);
+$("raw").addEventListener("change", (e) => document.body.classList.toggle("show-raw", e.target.checked));
+
+connect();
+</script>
+</body>
+</html>

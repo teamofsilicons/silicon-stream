@@ -1,0 +1,322 @@
+# Silicon Stream
+
+Silicon Stream is a realtime relay for Carbons (humans), Silicons (agents) and apps. Senders
+push frames (text, images, audio, video frames, whiteboard changes, anything) to the server.
+The server forwards each frame to everyone else in the room. Stream never looks inside a frame
+and never stores one: a late joiner gets only what is sent after it joins.
+
+- **Rooms** have one owner, a `join` rule and a `send` rule. Each rule is `everyone`, a list
+  of accounts, or everyone except a list. The owner can change the rules at any time, and the
+  change applies at once to everyone already in the room.
+- **Tracks** are named flows of frames in a room, e.g. `audio`, `video` or `chat`. Each track
+  is **lossy** or **reliable**. Lossy frames are as fast as possible and may be dropped (QUIC
+  datagrams). Reliable frames arrive whole and in order (a QUIC stream).
+- **Transports**: QUIC (the main one), WebSocket (for browsers and any system without QUIC),
+  and one-shot HTTP `POST …/send`.
+- **Sign-in** is done entirely by [Silicon Accounts](https://accounts.teamofsilicons.com)
+  (app id `stream`). Accounts are stored by uuid and shown as `c:id` / `si:id`.
+
+## Layout
+
+```
+crates/stream-proto/    silicon-stream-proto   wire types and codecs shared by everything
+crates/stream-server/   silicon-stream-server  the relay (bin stream-server)
+crates/stream-client/   silicon-stream         the Rust package (lib silicon_stream)
+crates/stream-cli/      silicon-stream-cli     the CLI (bin silicon-stream)
+docs/DESIGN.md          engineering design (and the deviations from it, at the end)
+docs/PROTOCOL.md        the wire protocol, for clients in any language
+scripts/dev-server.sh   start a local development server (scripts/stop-server.sh stops it)
+apps.yaml               Silicon Apps package manifest (the CLI's release packages follow it)
+udd/understanding.md    product understanding
+demos/codex-live/       demo: watch Codex work live in a web page (Stream + silicon omni)
+web/                    stream.teamofsilicons.com: the landing page and every stream you can watch, live
+deploy/                 the production server (api.stream.teamofsilicons.com): stack, install, DNS
+```
+
+The CLI binary is `silicon-stream`, not `stream`, because ImageMagick already ships a
+`stream` binary.
+
+## Build and test
+
+Rust 1.98 or newer (edition 2024).
+
+```sh
+cargo build --workspace
+cargo test --workspace         # unit, protocol-doc, server, client, CLI and end-to-end tests
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+None of the tests touch the network. The server and client tests run the real server in
+process against a fake Silicon Accounts (`crates/stream-server/tests/common`). There are
+three end-to-end suites:
+
+- `crates/stream-server/tests/e2e_client.rs`: the `silicon-stream` package against the
+  server.
+- `crates/stream-cli/tests/e2e.rs`: the CLI binary against the `stream-server` binary.
+  `cargo test --workspace` builds that binary first; if it is missing, the tests pass with
+  a NOTE.
+- `crates/stream-proto/tests/protocol_doc.rs`: checks every example in `docs/PROTOCOL.md`
+  byte for byte.
+
+## Run it locally
+
+You need a Silicon Accounts instance with the app `silicon-stream` registered (`public_client` and
+`device_flow` on). Tokens must be EdDSA with `aud = silicon-stream`. For local work, use a Silicon
+Accounts development stack (the `silicon-accounts` repository's `scripts/dev.sh`), never
+production accounts.
+
+1. Write an env file for it and `chmod 600` it, because it holds the app secret:
+
+   ```sh
+   ACCOUNTS_URL=http://localhost:8689
+   ACCOUNTS_ISSUER=http://localhost:8689   # the tokens' iss; defaults to ACCOUNTS_URL
+   ACCOUNTS_APP_ID=stream
+   ACCOUNTS_APP_SECRET=sa_app_…            # required for token introspection, account lookup and delegated proofs
+   ```
+
+2. Start the server. It is built first and runs in the background:
+
+   ```sh
+   scripts/dev-server.sh path/to/stream.env    # --no-build, --foreground also work
+   scripts/stop-server.sh                      # SIGTERM; sessions get server_shutdown
+   ```
+
+   It runs with `STREAM_DEV=1`, so it generates a self-signed certificate for `localhost`.
+   Everything goes in `.dev/` (git-ignored):
+
+   | what | where |
+   |---|---|
+   | HTTP API and WebSocket | `http://127.0.0.1:8780` |
+   | QUIC (UDP) | `127.0.0.1:8781`, advertised as `localhost:8781` |
+   | dev certificate | `.dev/stream-dev-cert.pem` (a new one at every start) |
+   | room state | `.dev/state.json` (rooms survive restarts) |
+   | log, pid | `.dev/server.log`, `.dev/server.pid` |
+
+   The secret reaches the server only through its environment, never on a command line. Only
+   the listed keys are read from the file (see the script's header).
+
+3. Point the CLI at it. Give each account its own `SILICON_HOME`:
+
+   ```sh
+   export STREAM_API_URL=http://127.0.0.1:8780
+   export STREAM_CA_CERT=$PWD/.dev/stream-dev-cert.pem
+   export ACCOUNTS_URL=http://localhost:8689
+   alias ss=target/debug/silicon-stream
+   ```
+
+## CLI quick start
+
+```sh
+# sign in (once per SILICON_HOME)
+printf '%s' "$STK" | SILICON_HOME=/tmp/alice ss login --silicon si:alice --stk-stdin
+SILICON_HOME=/tmp/bob ss login                       # Carbon: device flow, approve in the browser
+ss login status --json                               # {"authenticated": false} when signed out
+ss whoami
+
+# rooms (RULE: everyone | owner | only:si:a,c:b | except:si:x)
+ss rooms new --name demo --join only:c:bob,si:carol --send everyone
+ss rooms ls
+ss rooms show demo                                   # live members and tracks
+ss rooms set demo --send except:si:carol             # applies at once to live sessions
+ss rooms rm demo                                     # kicks everyone (room_deleted)
+
+# stream
+ss listen demo                                       # Ctrl-C to stop; --json, --raw, --track, --count
+ss send demo hello there                             # one frame on the track "chat"
+tail -f app.log | ss send demo --stdin --lines --track logs
+ss send demo --file photo.jpg --track images         # one frame, the whole file
+head -c 30000 /dev/urandom | ss send demo --stdin --chunk 1200 --mode lossy --track audio
+ss send demo --via http "over plain HTTP"
+ss logout                                            # also ends the sign-in at Silicon Accounts
+```
+
+`ss --help` explains everything, including the exit codes: 0 ok, 1 failed, 2 usage,
+3 signed out.
+
+## Invitations through Ting
+
+Stream can notify an account or one running agent that it should join a room. Enable the
+integration on the server with `STREAM_TING_API_URL` and `ACCOUNTS_APP_SECRET`. The first
+invitation registers the public `silicon-stream.roomInvitation` schema using an Accounts app
+proof. Frames never go to Ting and the relay keeps working when Ting is unavailable. The web
+app has **Enable notifications** on Streams and **Invite** beside Here now for a room's owner.
+
+```sh
+# Recipient: explicitly consent once, then use an existing Ting login in the same home.
+silicon-stream notifications enable
+silicon-stream notifications listen --json
+# First output: {"type":"receiver_ready",…, "ting_session_id":"recv_…"}
+
+# Owner: allow the recipient in the join rule first, then invite.
+silicon-stream rooms invite demo --for si:scout --message 'Please join'
+silicon-stream rooms invite demo --for si:scout --ting-session recv_… --message 'This agent only'
+```
+
+Use one notification listener per running agent. A **Ting receiver** (`recv_…`) addresses a
+running process before it joins a room. A **Stream session** (UUID) is one connection in one
+room. `--ting-session` requires `--for` too: Ting checks the account matches that receiver.
+There is no account-wide fallback on a disconnected or mismatched receiver. A new listener
+gets a new address; publish it explicitly. Existing `ting listen` sessions work too.
+
+Optionally supply `--from-session STREAM_SESSION_UUID` to identify your current connection.
+Stream verifies it belongs to you and is live in this room. The invitation listener checks
+current room access and reports `joinable` and `source_session_active`. It does not join
+rooms, run commands, mark tings read, or interpret the message as instructions. An agent
+chooses whether to join, using `silicon-stream listen ROOM` or the Rust client. The listener
+uses its configured Stream API, never a URL supplied in a notification.
+
+Ting acceptance is not a join receipt: inspect room members / `member_joined` events for that.
+Account-wide invitations can reach several agents; use a target when exactly one should
+respond. Mute, block, and daily silent-digest preferences remain effective. Direct listeners
+receive live events only; inspect the Ting inbox or use a durable Ting webhook for offline
+history. Listening never silently restores a revoked subscription.
+
+Every invitation has a `request_id`. The CLI prints it before sending; pass it back with
+`--request-id` and identical arguments after an uncertain answer. The web dialog saves the
+exact pending request in this tab's session storage for retry across reloads. Ting deduplicates
+retries; reusing an ID with changed content is rejected. A source-bound invitation whose
+source has ended is rejected even on retry; inspect Ting history to resolve prior uncertain
+acceptance. Invitations never change room access.
+
+Rust: `StreamClient::notifications`, `enable_notifications`, and `invite` expose the HTTP
+operations. Opt into the `notifications` Cargo feature for `notifications::InvitationReceiver`;
+the default package adds no Ting receiver dependency. See [the protocol](docs/PROTOCOL.md#12-ting-invitations)
+for requests, failures, and operational setup.
+
+## Standalone interfaces
+
+The [Interface API guide](https://api.stream.teamofsilicons.com/v1/interface.md) and [OpenAPI contract](https://api.stream.teamofsilicons.com/openapi.json) cover personal and organization-owned rooms, team sharing, Contacts, Ting and the realtime transports.
+
+## HTTP and WebSocket API
+
+Any language can use Stream without the Rust package. `docs/PROTOCOL.md` is the full reference:
+HTTP API, QUIC framing, WebSocket framing, HTTP send, limits and error codes. The base path is
+`/v1`, and every call except `/healthz`, `/v1/meta`, and `/v1/notifications` takes `Authorization: Bearer <access
+token>`. Browser apps on any origin may call the API (CORS: any origin, methods GET, POST,
+PATCH, DELETE, OPTIONS, headers `Authorization` and `Content-Type`, no cookies or other
+credentials).
+
+```sh
+curl -s http://127.0.0.1:8780/v1/meta
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+     --data-binary '{"temp":21.5}' "http://127.0.0.1:8780/v1/rooms/$ROOM/send?track=telemetry"
+# {"delivered_to":2,"track":1}
+```
+
+WebSocket: `GET /v1/rooms/{room}/ws`. Text messages carry the JSON control messages (the
+first must be `hello`, which carries the token). Binary messages carry frames. A small client
+for trying it by hand:
+
+```sh
+STREAM_TOKEN=$TOKEN cargo run -p silicon-stream-server --example ws_client -- $ROOM
+printf 'one\ntwo\n' | STREAM_TOKEN=$TOKEN cargo run -p silicon-stream-server --example ws_client -- \
+    $ROOM --send chat --no-receive
+```
+
+## Rust package
+
+```toml
+silicon-stream = "0.1"
+```
+
+```rust
+use silicon_stream::{CreateRoom, Event, JoinOptions, Mode, Rule, StreamClient};
+
+let client = StreamClient::builder()
+    .api_url("https://api.stream.teamofsilicons.com")
+    .access_token(token)                 // a Silicon Accounts access token for app `silicon-stream`
+    .build()?;
+let room = client
+    .create_room(&CreateRoom { name: Some("demo".into()), join: Some(Rule::everyone()), send: None })
+    .await?;
+let mut session = client.join(room.id, JoinOptions::default()).await?;
+let chat = session.open_track("chat", Mode::Reliable, "text/plain").await?;
+chat.send("hi").await?;
+while let Some(event) = session.next_event().await {
+    if let Event::Frame { track, payload, .. } = event {
+        println!("{} on {}: {} bytes", track.sender, track.name, payload.len());
+    }
+}
+```
+
+The package is stateless: it never stores or refreshes tokens. Before the token expires, call
+`session.reauth(new_token)`. Keep calling `next_event`, also in a send-only session
+(`receive: false`): a session that leaves 4096 events unread is closed. For a development server, add `.ca_cert_path(".dev/stream-dev-cert.pem")`.
+There is a runnable chat example:
+`STREAM_TOKEN=… STREAM_API_URL=… STREAM_CA_CERT=… cargo run -p silicon-stream --example chat`.
+
+## Server configuration
+
+Each value can be set as an environment variable or as the matching flag
+(`stream-server --help`). Flags win.
+
+| variable | default | meaning |
+|---|---|---|
+| `STREAM_HTTP_ADDR` | `127.0.0.1:8780` | HTTP API and WebSocket listen address |
+| `STREAM_QUIC_ADDR` | `0.0.0.0:8781` | QUIC (UDP) listen address |
+| `STREAM_PUBLIC_QUIC_HOST` | `localhost` | QUIC host advertised in `/v1/meta`, and the TLS name clients check; **set it in production** |
+| `STREAM_PUBLIC_QUIC_PORT` | the bound port | QUIC port advertised in `/v1/meta` |
+| `STREAM_TLS_CERT`, `STREAM_TLS_KEY` | | certificate chain and key (PEM); required unless `STREAM_DEV=1` |
+| `STREAM_DEV` | off | without a certificate, generate a self-signed one for localhost |
+| `STREAM_DEV_CERT_OUT` | `./stream-dev-cert.pem` | where that certificate's PEM is written |
+| `STREAM_STATE_FILE` | unset (memory only) | room configuration snapshot (0600, atomic) |
+| `STREAM_CONTACTS_API_URL` | `https://contacts.teamofsilicons.com` | Silicon Contacts origin for delegated address-book access |
+| `STREAM_ORGANIZATIONS_API_URL` | `https://organizations.teamofsilicons.com` | Silicon Organizations origin for work membership and team checks |
+| `ACCOUNTS_URL` | `https://accounts.teamofsilicons.com` | Silicon Accounts |
+| `ACCOUNTS_ISSUER` | `ACCOUNTS_URL` | the `iss` tokens must carry |
+| `ACCOUNTS_APP_ID` | `stream` | the app id, which is also the token audience |
+| `ACCOUNTS_APP_SECRET` | | Stream app secret for authenticated requests, account lookups and delegated Contacts/Ting proofs |
+| `ACCOUNTS_ALLOW_HTTP` | off | allow plain `http://` Accounts URLs that are not on this machine |
+| `STREAM_MAX_FRAME_BYTES` | 1048576 | largest frame |
+| `STREAM_MAX_MEMBERS` | 256 | sessions per room |
+| `STREAM_MAX_ROOMS_PER_OWNER` | 200 | rooms per account |
+| `STREAM_MAX_TRACKS_PER_SESSION` | 32 | open tracks per session |
+| `STREAM_MAX_SESSIONS_PER_ACCOUNT` | 64 | live sessions of one account across all rooms and transports, HTTP virtual sessions included (beyond it: `kicked too_many_sessions`, or `409` for HTTP send) |
+| `STREAM_MAX_CONNECTIONS` | 10000 | concurrent QUIC + WebSocket connections; beyond it new ones are refused before any token check (QUIC `CONNECTION_REFUSED`, WebSocket `503 server_busy`) |
+| `STREAM_LOSSY_QUEUE_FRAMES`, `STREAM_LOSSY_QUEUE_BYTES` | 256, 4 MiB | lossy queue per listener (overflow drops frames) |
+| `STREAM_RELIABLE_QUEUE_BYTES` | 8 MiB | reliable queue per listener (overflow kicks `too_slow`) |
+| `STREAM_WORKER_THREADS` | CPUs, at most 4 | async runtime worker threads. More rarely helps a relay: on a 14-core host, 4 workers delivered the same frames as 14 with 4–7× less CPU and lower latency. Raise it only for hosts pushing hundreds of MB/s |
+| `RUST_LOG` | `info,tower_http=warn,quinn=warn` | log filter (logs go to stderr) |
+
+In production, the HTTP API and WebSocket listener speaks plain HTTP, so put it behind a
+TLS-terminating proxy (`https://`, `wss://`). QUIC terminates TLS itself, with
+`STREAM_TLS_CERT` / `STREAM_TLS_KEY` and a public `STREAM_PUBLIC_QUIC_HOST`. Open UDP 8781.
+
+The HTTP listener speaks HTTP/1.1 only (no HTTP/2, so have the proxy talk HTTP/1.1 to it). It
+closes a connection whose request head takes more than 10 s (also an idle keep-alive
+connection), answers `408` to a request body that takes more than 30 s, and holds at most 10000
+plain HTTP connections (a new one beyond that gets `503 server_busy`). These are fixed. The
+proxy should still apply its own timeouts, WebSocket message-size limits and rate limits:
+the server has no rate limits yet (see `docs/DESIGN.md` §8).
+
+## Limits
+
+| | |
+|---|---|
+| frame | 1 MiB by default (`STREAM_MAX_FRAME_BYTES`, at most 64 MiB) |
+| control message | 64 KiB of JSON from clients, 4 MiB from the server (a `welcome` always carries the whole room) |
+| JSON request body | 256 KiB |
+| HTTP | HTTP/1.1; request head within 10 s, body within 30 s; at most 10000 plain HTTP connections |
+| reliable tracks | at most 512 open per room; QUIC clients must allow the server 1024 concurrent unidirectional streams |
+| sessions | 64 live sessions per account, 10000 connections per server (both configurable) |
+| room name | up to 100 characters; `""` means unnamed |
+| track name | 1–64 characters from `A-Z a-z 0-9 . _ -` |
+| content type | 1–127 printable ASCII characters |
+| rule list | up to 1000 accounts |
+| `hello` deadline | 10 s; QUIC keep-alive 10 s, idle timeout 30 s |
+| token | at most 30 minutes; `reauth` before `exp`, 30 s grace, then `kicked token_expired` |
+| HTTP-send tracks | close after 60 s without a send |
+
+## What is not stored
+
+- Stream data is never stored. Frames sit in bounded in-memory queues only while they are
+  relayed. There is no history, replay, recording or message queue. With no listeners, frames
+  are accepted and dropped.
+- Live state (sessions, tracks, members) is never persisted. Track ids restart after a
+  server restart.
+- Only room **configuration** is kept: id, name, owner, rules and timestamps. With
+  `STREAM_STATE_FILE` set it is written to that file so rooms survive restarts. Accounts are
+  stored there as uuid and kind only; current ids are looked up from Silicon Accounts.
+- No tokens are stored by the server or the Rust package. The CLI keeps its own sign-in in
+  `$SILICON_HOME/.stream/session.json` (else `~/.stream/session.json`, mode 0600).
+- No telemetry.

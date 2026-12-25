@@ -1,0 +1,24 @@
+#!/bin/bash
+# Filled in by the operator (REV, SHA256, BUCKET) and sent with deploy/ssm.py. No secrets here.
+set -euo pipefail
+umask 022
+REV=__REV__
+SHA256=__SHA256__
+BUCKET=__BUCKET__
+REGION=us-west-2
+SECRET=silicon-stream/production/runtime
+cloud-init status --wait >/dev/null
+test -x /snap/bin/aws || snap install aws-cli --classic
+ARCHIVE=/var/tmp/silicon-stream-$REV.tar.gz
+/snap/bin/aws s3 cp --region "$REGION" --only-show-errors "s3://$BUCKET/releases/$REV.tar.gz" "$ARCHIVE"
+echo "$SHA256  $ARCHIVE" | sha256sum -c --quiet
+RELEASE=/opt/silicon-stream/releases/$REV
+if [ -e "$RELEASE" ]; then echo "Release $REV already exists on this host" >&2; exit 1; fi
+install -d -m 0755 /opt/silicon-stream /opt/silicon-stream/releases
+mkdir -m 0755 "$RELEASE"
+# Only plain files and directories, no absolute or parent paths (checked before extracting).
+if tar -tvzf "$ARCHIVE" | awk '{print substr($1,1,1)}' | grep -qv '^[-d]$'; then echo "Unexpected archive member type" >&2; exit 1; fi
+if tar -tzf "$ARCHIVE" | grep -qE '(^/|(^|/)\.\.(/|$))'; then echo "Unsafe archive path" >&2; exit 1; fi
+tar -xzf "$ARCHIVE" -C "$RELEASE" --no-same-owner
+rm -f "$ARCHIVE"
+python3 "$RELEASE/install.py" --revision "$REV" --sha256 "$SHA256" --secret "$SECRET" --region "$REGION" --cert-wait "${CERT_WAIT:-300}"
