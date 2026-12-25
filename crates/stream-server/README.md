@@ -1,0 +1,81 @@
+# silicon-stream-server: the backend
+
+Last updated: 2026-12-26
+
+## What this is
+
+The Silicon Stream relay (program `stream-server`). A sender sends a frame to it, and it passes the
+frame on to everyone else in the room. It never looks inside a frame and never stores one.
+
+The CLI, the Rust package, the website and any app or Interface with a Stream access token call it:
+
+- **HTTP API:** contract in [docs/openapi.json](../../docs/openapi.json), guide in
+  [docs/INTERFACE.md](../../docs/INTERFACE.md).
+- **Live sessions:** over QUIC (Rust) or WebSocket (browsers), described in
+  [docs/PROTOCOL.md](../../docs/PROTOCOL.md).
+
+The running server also serves these three at `/openapi.json`, `/v1/interface.md` and `/v1/protocol.md`.
+
+## How it works
+
+1. `main.rs` reads the settings (`config.rs`). `server.rs` loads the saved rooms and opens two
+   listeners: TCP for HTTP and WebSocket, UDP for QUIC.
+2. A client connects (`ws.rs` or `quic.rs`) and must send `hello` with its access token and a room id.
+3. `accounts.rs` checks the token's signature, then asks Silicon Accounts whether it is still active.
+4. `session.rs` checks that the account may join (`rooms.rs`; `organizations.rs` for rooms that belong
+   to an organization) and answers `welcome`.
+5. The client opens a track and sends frames. `live.rs` puts each frame in the queue of every other
+   listener, and each connection empties its own queue (`outbox.rs`).
+6. Every minute the server checks each session's token again. The client sends `reauth` with a new
+   token before the old one expires.
+
+Plain HTTP requests go through `http.rs`: making, changing and deleting rooms, and sending a single
+frame. `contacts.rs` and `people.rs` read Silicon Contacts for the signed-in account, and `ting.rs`
+sends invitations through Ting. The rest is support: `hub.rs` (shared state and connection limits),
+`listener.rs` (HTTP timeouts), `state.rs` (saving rooms), `tls.rs` (certificates).
+
+## Run and test
+
+```sh
+scripts/dev-server.sh path/to/stream.env      # from the repo root; local server in the background
+scripts/stop-server.sh
+cargo test --locked -p silicon-stream-server  # real server, stand-in Accounts, no internet
+```
+
+The env file needs `ACCOUNTS_URL` and `ACCOUNTS_APP_SECRET`: see
+[Run it locally](../../README.md#run-it-locally). The live server is set up in [deploy/](../../deploy/README.md).
+
+## Settings and addresses
+
+Every setting is an environment variable with a matching flag, and the flag wins. `src/config.rs` holds
+all of them and most default addresses; the default for Accounts is in `../stream-proto/src/consts.rs`.
+The ones that matter most (the [main README](../../README.md#server-configuration) lists more):
+
+| Setting | What it does |
+|---|---|
+| `STREAM_HTTP_ADDR`, `STREAM_QUIC_ADDR` | Where it listens |
+| `STREAM_PUBLIC_QUIC_HOST`, `STREAM_PUBLIC_QUIC_PORT` | The QUIC address it tells clients to use |
+| `STREAM_TLS_CERT`, `STREAM_TLS_KEY` | Certificate for QUIC; `STREAM_DEV=1` makes one for local use |
+| `STREAM_STATE_FILE` | Where rooms are saved. Without it, a restart forgets them |
+| `ACCOUNTS_URL`, `ACCOUNTS_APP_ID` | Silicon Accounts, and Stream's app id there |
+| `ACCOUNTS_APP_SECRET` | Stream's app secret (secret). Without it, every signed-in request fails |
+| `STREAM_CONTACTS_API_URL`, `STREAM_ORGANIZATIONS_API_URL` | Silicon Contacts and Silicon Organizations |
+| `STREAM_TING_API_URL` | Turns on invitations through Ting |
+| `STREAM_PUBLIC_WEB_URL` | The website, for links in invitations |
+
+## Where data is kept
+
+There is no database. `STREAM_STATE_FILE` is one JSON file with each room's name, owner, rules and
+dates, rewritten after every change. Who is connected, open tracks and frames are only in memory.
+
+## Things that surprise people
+
+- **It must reach Silicon Accounts all the time.** Every request and every minute of a session is checked
+  there. If Accounts does not answer the minute check, the session is closed as `unauthorized`.
+- **A slow listener is disconnected, not waited for.** When its queue is full, lossy frames are dropped;
+  a full queue of reliable frames closes the session as `too_slow`.
+- **A room you may not join looks the same as one that does not exist** (404).
+- **Any website may call the API from a browser.** Cookies are never accepted, only bearer tokens.
+- **HTTP here has no TLS.** Put a proxy in front. QUIC does its own TLS.
+- **Do not edit `docs/openapi.json` by hand.** Change `scripts/openapi.py` and run it. The documents are
+  built into the program, so a change to them reaches the live server only with a new release.

@@ -14,9 +14,13 @@ and never stores one: a late joiner gets only what is sent after it joins.
 - **Transports**: QUIC (the main one), WebSocket (for browsers and any system without QUIC),
   and one-shot HTTP `POST …/send`.
 - **Sign-in** is done entirely by [Silicon Accounts](https://accounts.teamofsilicons.com)
-  (app id `stream`). Accounts are stored by uuid and shown as `c:id` / `si:id`.
+  (app id `silicon-stream`). Accounts are stored by uuid and shown as `c:id` / `si:id`.
 
 ## Layout
+
+Each crate, `web/`, `deploy/` and `demos/codex-live/` has its own README: what it is, how it works, how
+to run it, its settings and what surprises people. When you change code in a folder, update its README
+and its "Last updated" date.
 
 ```
 crates/stream-proto/    silicon-stream-proto   wire types and codecs shared by everything
@@ -71,7 +75,7 @@ production accounts.
    ```sh
    ACCOUNTS_URL=http://localhost:8689
    ACCOUNTS_ISSUER=http://localhost:8689   # the tokens' iss; defaults to ACCOUNTS_URL
-   ACCOUNTS_APP_ID=stream
+   ACCOUNTS_APP_ID=silicon-stream
    ACCOUNTS_APP_SECRET=sa_app_…            # required for token introspection, account lookup and delegated proofs
    ```
 
@@ -217,7 +221,8 @@ printf 'one\ntwo\n' | STREAM_TOKEN=$TOKEN cargo run -p silicon-stream-server --e
 ## Rust package
 
 ```toml
-silicon-stream = "0.1"
+# not on crates.io yet
+silicon-stream = { git = "https://github.com/teamofsilicons/silicon-stream" }
 ```
 
 ```rust
@@ -263,9 +268,11 @@ Each value can be set as an environment variable or as the matching flag
 | `STREAM_STATE_FILE` | unset (memory only) | room configuration snapshot (0600, atomic) |
 | `STREAM_CONTACTS_API_URL` | `https://contacts.teamofsilicons.com` | Silicon Contacts origin for delegated address-book access |
 | `STREAM_ORGANIZATIONS_API_URL` | `https://organizations.teamofsilicons.com` | Silicon Organizations origin for work membership and team checks |
+| `STREAM_TING_API_URL` | unset (no invitations) | Ting origin; turns on invitations |
+| `STREAM_PUBLIC_WEB_URL` | `https://stream.teamofsilicons.com` | the website, for links in invitations |
 | `ACCOUNTS_URL` | `https://accounts.teamofsilicons.com` | Silicon Accounts |
 | `ACCOUNTS_ISSUER` | `ACCOUNTS_URL` | the `iss` tokens must carry |
-| `ACCOUNTS_APP_ID` | `stream` | the app id, which is also the token audience |
+| `ACCOUNTS_APP_ID` | `silicon-stream` | the app id, which is also the token audience |
 | `ACCOUNTS_APP_SECRET` | | Stream app secret for authenticated requests, account lookups and delegated Contacts/Ting proofs |
 | `ACCOUNTS_ALLOW_HTTP` | off | allow plain `http://` Accounts URLs that are not on this machine |
 | `STREAM_MAX_FRAME_BYTES` | 1048576 | largest frame |
@@ -305,7 +312,7 @@ the server has no rate limits yet (see `docs/DESIGN.md` §8).
 | content type | 1–127 printable ASCII characters |
 | rule list | up to 1000 accounts |
 | `hello` deadline | 10 s; QUIC keep-alive 10 s, idle timeout 30 s |
-| token | at most 30 minutes; `reauth` before `exp`, 30 s grace, then `kicked token_expired` |
+| token | at most 30 minutes; `reauth` before `exp`, or the session is `kicked token_expired` at that moment |
 | HTTP-send tracks | close after 60 s without a send |
 
 ## What is not stored

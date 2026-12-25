@@ -1,8 +1,16 @@
-# silicon-stream
+# silicon-stream: the Rust package
 
-The Rust package for Silicon Stream: stream anything (text, audio and video frames,
-whiteboard changes, telemetry…) in realtime between Carbons, Silicons and apps through the
-Stream relay. Nothing is stored; a late joiner only gets what is sent after it joins.
+Last updated: 2026-12-26
+
+## What this is
+
+The Rust package for Silicon Stream: stream anything (text, audio, video frames, whiteboard changes)
+live between Carbons, Silicons and apps, through the Stream relay. The CLI and `demos/codex-live` use
+it, and so can any Rust app. It is not on crates.io yet, so add it from Git:
+
+```toml
+silicon-stream = { git = "https://github.com/teamofsilicons/silicon-stream" }
+```
 
 ```rust
 use silicon_stream::{Bytes, CreateRoom, Event, JoinOptions, Mode, Rule, StreamClient};
@@ -25,23 +33,45 @@ while let Some(event) = session.next_event().await {
 }
 ```
 
-- `StreamClient`: the HTTP API (`meta`, `me`, rooms, `send_http`) and `join`.
-- `Session` / `SessionHandle`: events, `open_track`, `reauth`, `ping`, `leave`, live members
-  and tracks. Handles and `Track`s are `Clone + Send + Sync`.
-- Lossy tracks use QUIC datagrams (or one stream per big frame) and never wait; reliable
-  tracks use one ordered stream per track with QUIC flow control.
-- Keep calling `next_event`, also in a send-only session (`receive: false`): received frames
-  wait in a bounded buffer (`JoinOptions::frame_buffer`, which also documents the memory a
-  slow reader holds), and at most 4096 other events wait unread; one more closes the session
-  with `CloseReason::Lost`. Replies (`ping`, `reauth`, `open_track`) never wait behind unread
-  events; they can wait behind reliable frames while the frame buffer is full, because the
-  server sends them in one order. A track's last frames can arrive just after its
-  `TrackClosed` event.
-- Errors carry a stable `code()`, a `message()` and a `hint()`; `is_signed_out()`,
-  `is_not_found()` and `is_transport()` cover the common cases.
+## How it works
 
-The package never stores or refreshes tokens. Development servers (`STREAM_DEV=1`) use a
-self-signed certificate: trust it with `.ca_cert_path(…)` / `.ca_cert_pem(…)`.
+1. `StreamClient` (`src/client.rs`) makes the HTTP calls: rooms, `me`, invitations, `send_http`.
+2. `join` asks the server for its QUIC address (`GET /v1/meta`), connects, sends `hello` with the token
+   and waits for `welcome` (`src/session.rs`).
+3. Background tasks (`src/tasks.rs`) read from the connection and put events in a queue
+   (`src/event.rs`). Your app takes them out with `next_event`.
+4. `open_track` returns a `Track` (`src/track.rs`). Lossy frames go out as QUIC datagrams, or as one
+   stream for a big frame, and never wait. Reliable frames use one ordered stream per track.
 
-`examples/chat.rs` is a terminal chat (`cargo run -p silicon-stream --example chat`). The
-wire protocol is in `docs/PROTOCOL.md`; the design in `docs/DESIGN.md` §6.
+`src/tls.rs` decides which certificates are trusted. `src/error.rs` holds the errors: each has a stable
+`code()`, a `message()` and sometimes a `hint()`. `src/notifications.rs` receives Ting invitations and
+is only built with the Cargo feature `notifications`.
+
+## Run and test
+
+```sh
+cargo test --locked -p silicon-stream --all-features
+STREAM_TOKEN=… cargo run -p silicon-stream --example chat    # a chat in the terminal
+```
+
+The tests against the real server are in `../stream-server/tests/e2e_client.rs`.
+
+## Settings and addresses
+
+The package reads no environment variables; the app passes everything to `StreamClient::builder()`:
+`api_url`, `access_token`, `ca_cert_path` or `ca_cert_pem` (for a development server's own certificate),
+and timeouts. The default address is `DEFAULT_API_URL` in `../stream-proto/src/consts.rs`.
+
+## Where data is kept
+
+Nowhere. The package never saves or renews tokens; the app does that.
+
+## Things that surprise people
+
+- **Keep calling `next_event`, even if you only send.** A session with 4096 unread events is closed with
+  `CloseReason::Lost`. `JoinOptions::frame_buffer` sets how much frame data may wait.
+- **Give it a new token in time.** Tokens last at most 30 minutes. Call `session.reauth(new_token)` before
+  that, or the server closes the session.
+- **It does not reconnect.** After a dropped connection, call `join` again. Frames sent in between are gone.
+- **A track's last frames can arrive just after its `TrackClosed` event.**
+- **A Ting receiver gets a new address each time it connects,** so share the new one.
