@@ -26,6 +26,7 @@ crates/stream-cli/      silicon-stream-cli     the CLI (bin silicon-stream)
 docs/DESIGN.md          engineering design (and the deviations from it, at the end)
 docs/PROTOCOL.md        the wire protocol, for clients in any language
 scripts/dev-server.sh   start a local development server (scripts/stop-server.sh stops it)
+scripts/openapi.py      write docs/openapi.json, the HTTP contract
 apps.yaml               Silicon Apps package manifest (the CLI's release packages follow it)
 udd/understanding.md    product understanding
 demos/codex-live/       demo: watch Codex work live in a web page (Stream + silicon omni)
