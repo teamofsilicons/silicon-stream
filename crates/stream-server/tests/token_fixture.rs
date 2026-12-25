@@ -29,15 +29,22 @@ fn keypair(seed: u8, kid: &str) -> (EncodingKey, Jwk) {
     )
 }
 
-fn mint(key: &EncodingKey, kid: &str, aud: &str, exp_in: i64) -> String {
+fn claims_for(aud: &str, exp_in: i64) -> serde_json::Value {
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    let claims = serde_json::json!({
+    serde_json::json!({
         "iss": ISSUER, "sub": ALICE, "aud": aud, "exp": now + exp_in, "iat": now, "nbf": now,
-        "kind": "silicon", "id": "si:alice",
-    });
+        "kind": "silicon", "id": "si:alice", "mid": format!("{aud}:{ALICE}"), "fid": "f1",
+    })
+}
+
+fn mint(key: &EncodingKey, kid: &str, aud: &str, exp_in: i64) -> String {
+    sign(key, kid, &claims_for(aud, exp_in))
+}
+
+fn sign(key: &EncodingKey, kid: &str, claims: &serde_json::Value) -> String {
     let mut header = Header::new(Algorithm::EdDSA);
     header.kid = Some(kid.to_owned());
-    encode(&header, &claims, key).unwrap()
+    encode(&header, claims, key).unwrap()
 }
 
 #[test]
@@ -61,4 +68,12 @@ fn minted_tokens_verify_like_real_ones() {
     assert!(
         verify_access_token(&jwks, &mint(&other, "k2", "silicon-stream", 600), &options).is_err()
     );
+
+    // An OIDC `id_token` has the same key and audience but no `mid` or `fid`.
+    for missing in ["mid", "fid"] {
+        let mut claims = claims_for("silicon-stream", 600);
+        claims.as_object_mut().unwrap().remove(missing);
+        let err = verify_access_token(&jwks, &sign(&key, "k1", &claims), &options).unwrap_err();
+        assert_eq!(err.code(), "token_missing_claim", "{missing}");
+    }
 }

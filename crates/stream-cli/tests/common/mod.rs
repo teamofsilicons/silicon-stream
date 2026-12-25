@@ -177,6 +177,7 @@ fn mint(inner: &Inner, user: &User, exp_in: i64) -> String {
     let claims = json!({
         "iss": iss, "sub": user.uuid, "aud": "silicon-stream", "exp": now + exp_in,
         "iat": now, "nbf": now - 5, "kind": user.kind, "id": user.id, "jti": jti.to_string(),
+        "mid": format!("silicon-stream:{}", user.uuid), "fid": "f1",
     });
     let mut header = Header::new(Algorithm::EdDSA);
     header.kid = Some("k1".to_owned());

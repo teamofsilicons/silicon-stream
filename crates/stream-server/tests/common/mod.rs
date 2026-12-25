@@ -241,7 +241,8 @@ impl FakeAccounts {
         let (key, _) = keypair(seed);
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
         let claims = json!({"iss": self.url, "sub": user.uuid.to_string(), "aud": "silicon-stream",
-                            "exp": now + 600, "iat": now, "kind": user.kind, "id": user.id});
+                            "exp": now + 600, "iat": now, "kind": user.kind, "id": user.id,
+                            "mid": format!("silicon-stream:{}", user.uuid), "fid": "f1"});
         let mut header = Header::new(Algorithm::EdDSA);
         header.kid = Some(kid.to_owned());
         jsonwebtoken::encode(&header, &claims, &key).unwrap()
@@ -257,6 +258,7 @@ impl FakeAccounts {
         let claims = json!({
             "iss": iss, "sub": user.uuid.to_string(), "aud": aud, "exp": now + exp_in,
             "iat": now, "nbf": now - 5, "kind": user.kind, "id": user.id,
+            "mid": format!("{aud}:{}", user.uuid), "fid": "f1",
         });
         let mut header = Header::new(Algorithm::EdDSA);
         header.kid = Some(kid.to_owned());

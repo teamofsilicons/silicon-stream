@@ -19,8 +19,8 @@ silicon-accounts-client.workspace = true
 base64.workspace = true
 bytes.workspace = true
 clap.workspace = true
-# `form` for the keyed refresh and the revoke, which silicon-accounts-client 0.7.0 can't send
-# for an app's public client (see src/session.rs).
+# `form` for the keyed refresh and the revoke, which the CLI sends itself
+# (see src/session.rs).
 reqwest = { workspace = true, features = ["form", "rustls"] }
 rustls.workspace = true
 serde.workspace = true
