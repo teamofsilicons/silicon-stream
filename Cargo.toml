@@ -56,9 +56,9 @@ clap = { version = "4.5.48", features = ["derive", "env"] }
 # Test-only: mint EdDSA access tokens that silicon_accounts_client::verify_access_token accepts
 # (SigningKey::from_bytes -> to_pkcs8_der -> jsonwebtoken::EncodingKey::from_ed_der; the JWKS
 # entry is silicon_accounts_client::Jwk::ed25519(kid, base64url(verifying_key))).
-ed25519-dalek = { version = "2.2.0", features = ["pkcs8"] }
+ed25519-dalek = { version = "3.0.0", features = ["pkcs8"] }
 futures = "0.3.31"
-jsonwebtoken = { version = "11.1.0", default-features = false, features = ["rust_crypto"] }
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"] }
 lru = "0.16.4"
 quinn = { version = "0.11.9", default-features = false, features = ["runtime-tokio", "rustls-ring", "platform-verifier"] }
 rand = "0.9.2"
@@ -72,7 +72,7 @@ rustls-platform-verifier = "0.7.1"
 secrecy = "0.10.3"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
-silicon-accounts-client = "0.9.0"
+silicon-accounts-client = "0.9.1"
 silicon-ting-client = "0.4.0"
 tempfile = "3.20.0"
 thiserror = "2.0.17"

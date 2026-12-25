@@ -361,7 +361,7 @@ points.
   `stream`) and then checks `iss` itself against `ACCOUNTS_ISSUER`.
   `AppClient::verify_access_token_locally` does not check the issuer.
 - The CLI sends keyed refresh (`grant_type=refresh_token` with an `Idempotency-Key`) and
-  public-client revoke directly with reqwest. `silicon-accounts-client` 0.9.0 has
+  public-client revoke directly with reqwest. `silicon-accounts-client` 0.9.1 has
   `refresh_app_public_client_with_key`, but its revoke only accepts Accounts' own client ids.
   Responses still parse into the crate's types. Switch once a release has both. Verified
   against a real local Accounts stack, including concurrent refreshes and revocation on logout.

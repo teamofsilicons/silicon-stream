@@ -11,7 +11,7 @@ description = "Demo: watch a Codex turn live, from your message to its end, thro
 
 [dependencies]
 silicon-stream = { path = "../../crates/stream-client" }
-silicon-accounts-client = "0.9"
+silicon-accounts-client = "0.9.1"
 # Must speak the same protocol as the installed omni daemon (`omni --version`).
 silicon-omni = "=0.10.2"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
