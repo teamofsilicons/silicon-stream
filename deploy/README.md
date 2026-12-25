@@ -1,9 +1,50 @@
 # Deploying the Silicon Stream server
 
-The relay runs at <https://api.stream.teamofsilicons.com> (HTTPS API and WebSocket on TCP 443, QUIC on
-UDP 443). The website, stream.teamofsilicons.com, is a separate Vercel project (`web/`); this
-directory is only the server. The verification records (`verification-*.json`) name account resources, so
-they stay on the deploying machine and out of Git.
+Last updated: 2026-12-26
+
+## What this is
+
+Everything that puts the backend (`crates/stream-server`) on its AWS host and points DNS at it. A person
+or an agent runs it by hand; merging to `main` deploys nothing. The website is not here: it is on Vercel
+(see [web/](../web/README.md)).
+
+The relay runs at <https://api.stream.teamofsilicons.com>: HTTPS and WebSocket on TCP 443, QUIC on UDP 443.
+
+## How it works
+
+Build the server for the host, pack it, upload it, and let the host install it:
+
+| Step | File |
+|---|---|
+| Describe the host (network, role, release bucket) | `stack.json` (CloudFormation) |
+| Pack the program, Caddy and the files below | `package.py` |
+| Send the install script to the host | `ssm.py` with `ssm-install.sh.tmpl` |
+| Install on the host, check it, start it | `install.py` |
+| Copy renewed certificates to the relay | `certsync.py` |
+| Settings of the relay and of Caddy | `stream.env`, `Caddyfile`, `systemd/` |
+| Add DNS records | `dns.py` |
+| Check the live server | `verify-ws.mjs`, `verify-interface.mjs` |
+
+Test the scripts from the repo root, with nothing sent to AWS:
+
+```sh
+python3 -m unittest discover -s deploy -p 'test_*.py'
+```
+
+**Settings and addresses:** `stream.env` holds the relay's settings, without secrets. The public host name
+is written in many files here, so change them together: `grep -rl api.stream deploy` lists them. The one
+secret, `ACCOUNTS_APP_SECRET`, is in AWS Secrets Manager.
+
+**Where data is kept:** room names and rules, in `/var/lib/silicon-stream/rooms.json` on the host.
+Frames are never stored.
+
+**Things that surprise people:**
+
+- UDP 443 belongs to the relay, so Caddy must keep HTTP/3 off.
+- Without a certificate the relay does not start. It starts by itself when Caddy gets the first one.
+- A release number is a hash of the packed files, not a Git commit.
+- Namecheap replaces the whole DNS zone on every write, so never run two DNS writers at once.
+- `verification-*.json` files name account resources. They stay on the deploying machine, out of Git.
 
 ## Pieces
 
