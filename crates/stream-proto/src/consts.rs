@@ -58,7 +58,7 @@ pub const DEFAULT_MAX_ROOMS_PER_OWNER: u32 = 200;
 pub const DEFAULT_MAX_TRACKS_PER_SESSION: u32 = 32;
 /// Default `STREAM_MAX_SESSIONS_PER_ACCOUNT`: live sessions of one account across all rooms
 /// and transports (HTTP virtual sessions included).
-pub const DEFAULT_MAX_SESSIONS_PER_ACCOUNT: u32 = 64;
+pub const DEFAULT_MAX_SESSIONS_PER_ACCOUNT: u32 = 2048;
 /// Default `STREAM_MAX_CONNECTIONS`: concurrent QUIC + WebSocket connections per server.
 pub const DEFAULT_MAX_CONNECTIONS: u32 = 10_000;
 
@@ -71,8 +71,8 @@ pub const MAX_RELIABLE_TRACKS_PER_ROOM: u32 = 512;
 /// ([`MAX_RELIABLE_TRACKS_PER_ROOM`]) plus room for lossy frames too big for a datagram.
 pub const MIN_SERVER_UNI_STREAMS: u32 = 1024;
 
-/// Default lossy queue per listener, in frames; when full, new lossy frames are dropped.
-pub const DEFAULT_LOSSY_QUEUE_FRAMES: usize = 256;
+/// Default lossy queue per listener, in frames; when full, the oldest ones are dropped.
+pub const DEFAULT_LOSSY_QUEUE_FRAMES: usize = 1024;
 /// Default lossy queue per listener, in payload bytes.
 pub const DEFAULT_LOSSY_QUEUE_BYTES: usize = 4 * 1024 * 1024;
 /// Default reliable queue per listener, in payload bytes; when full the listener is kicked

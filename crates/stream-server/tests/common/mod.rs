@@ -7,6 +7,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use axum::extract::{Path, State};
@@ -77,6 +78,8 @@ pub struct FakeAccounts {
 
 struct FakeState {
     pub introspection: std::sync::Mutex<Option<Value>>,
+    introspections: AtomicUsize,
+    introspection_down: AtomicBool,
     proofs: std::sync::Mutex<Vec<Value>>,
     jwks: std::sync::RwLock<Jwks>,
     fetches: std::sync::atomic::AtomicUsize,
@@ -131,6 +134,8 @@ impl FakeAccounts {
         let state = Arc::new(FakeState {
             proofs: Default::default(),
             introspection: Default::default(),
+            introspections: Default::default(),
+            introspection_down: Default::default(),
             jwks: std::sync::RwLock::new(Jwks::new(vec![Jwk::ed25519("k1", x)])),
             fetches: std::sync::atomic::AtomicUsize::new(0),
             jwks_delay_ms: std::sync::atomic::AtomicU64::new(0),
@@ -138,11 +143,13 @@ impl FakeAccounts {
         let app = Router::new()
             .route("/v1/oauth/introspect", axum::routing::post(|axum::extract::State(state): axum::extract::State<Arc<FakeState>>, headers: HeaderMap, axum::Form(body): axum::Form<std::collections::HashMap<String,String>>| async move {
                 assert!(app_auth_ok(&headers));
-                if let Some(answer) = state.introspection.lock().unwrap().clone() { return Json(answer); }
+                state.introspections.fetch_add(1, Ordering::SeqCst);
+                if state.introspection_down.load(Ordering::SeqCst) { return Err(StatusCode::SERVICE_UNAVAILABLE); }
+                if let Some(answer) = state.introspection.lock().unwrap().clone() { return Ok(Json(answer)); }
                 let claims: Value = body.get("token").and_then(|t| t.split('.').nth(1))
                     .and_then(|p| URL_SAFE_NO_PAD.decode(p).ok())
                     .and_then(|p| serde_json::from_slice(&p).ok()).unwrap_or(Value::Null);
-                Json(json!({"active": claims["sub"].is_string(), "sub":claims["sub"], "client_id":claims["aud"], "token_type":"access_token"}))
+                Ok(Json(json!({"active": claims["sub"].is_string(), "sub":claims["sub"], "client_id":claims["aud"], "token_type":"access_token"})))
             }))
             .route("/v1/proofs/{kind}", axum::routing::post(|State(s): State<Arc<FakeState>>, headers: HeaderMap, Path(kind): Path<String>, Json(body): Json<Value>| async move {
                 assert!(app_auth_ok(&headers));
@@ -206,6 +213,16 @@ impl FakeAccounts {
     /// Publishes another signing key (key rotation).
     pub fn introspection(&self, value: Option<Value>) {
         *self.state.introspection.lock().unwrap() = value;
+    }
+
+    /// How many times the server asked whether a token is active.
+    pub fn introspections(&self) -> usize {
+        self.state.introspections.load(Ordering::SeqCst)
+    }
+
+    /// Makes introspection answer 503.
+    pub fn introspection_down(&self, down: bool) {
+        self.state.introspection_down.store(down, Ordering::SeqCst);
     }
 
     pub fn proofs(&self) -> Vec<Value> {

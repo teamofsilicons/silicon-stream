@@ -61,9 +61,13 @@ Examples use these values:
 
 Every HTTP call (except health, metadata, notification discovery and public documentation) and every session presents a **Silicon
 Accounts access token** for the app `silicon-stream`: an EdDSA (Ed25519) JWT with `aud = "silicon-stream"`,
-lasting at most 30 minutes. The server checks live app-token introspection (active access token, matching client and subject) and verifies it locally against
+lasting at most 30 minutes. The server verifies it locally against
 `{accounts_url}/.well-known/jwks.json` and uses the claims `sub` (account uuid), `id`, `kind`
-and `exp`.
+and `exp`. It also asks Accounts whether the token is still active (app-token introspection:
+active access token, matching client and subject) and remembers a yes for 30 s, so a token
+revoked early can still work for that long. A live session is checked again every 60 s and is
+`kicked` `unauthorized` once Accounts refuses its token, at most 90 s after it was revoked. When
+Accounts cannot be asked, the session goes on until its token expires.
 
 How to get one (see the Silicon Accounts documentation for the calls):
 
@@ -469,9 +473,10 @@ above `max_frame_bytes` (`frame_too_large`).
 
 With no listeners, frames are accepted and dropped: senders never wait for listeners.
 
-Per listener the server keeps a bounded **lossy queue** (256 frames or 4 MiB by default; when
-full, new lossy frames for that listener are dropped) and a bounded **reliable queue** (8 MiB;
-when full, the listener is kicked with `too_slow`). Every session, `receive: false` ones
+Per listener the server keeps a bounded **lossy queue** (1024 frames or 4 MiB by default; when
+full, the oldest lossy frames for that listener are dropped, and so is any that waited longer
+than 1 s) and a bounded **reliable queue** (8 MiB; when full, the listener is kicked with
+`too_slow`). Every session, `receive: false` ones
 included, also has a **control queue** of at most 1024 messages; a session that does not read
 its control stream fast enough is kicked `too_slow` too. A slow listener never slows down anyone
 else.
@@ -505,7 +510,7 @@ ignored.
 **hello**: join `room` with an access token. `receive: false` makes a send-only session that
 gets no frames (it still gets control messages, and must read them). `client` is a free-form
 name/version for logs. One account may have at most `STREAM_MAX_SESSIONS_PER_ACCOUNT` live
-sessions on a server (64 by default, across all rooms and transports, HTTP virtual sessions
+sessions on a server (2048 by default, across all rooms and transports, HTTP virtual sessions
 included); a `hello` beyond that is `kicked` `too_many_sessions`.
 
 ```json client
@@ -776,7 +781,7 @@ Content-Type: text/plain
 | `max_tracks_per_session` | 32 default | server config |
 | `max_members` | 256 sessions per room default | server config, `GET /v1/meta` |
 | `max_rooms_per_owner` | 200 default | server config, `GET /v1/meta` |
-| sessions per account | 64 live sessions default | server config (`STREAM_MAX_SESSIONS_PER_ACCOUNT`); `kicked` / `409` `too_many_sessions` |
+| sessions per account | 2048 live sessions default | server config (`STREAM_MAX_SESSIONS_PER_ACCOUNT`); `kicked` / `409` `too_many_sessions` |
 | connections per server | 10000 QUIC + WebSocket default | server config (`STREAM_MAX_CONNECTIONS`); QUIC `CONNECTION_REFUSED`, WebSocket `503 server_busy` |
 | reliable tracks per room | 512 open at a time | fixed; `too_many_tracks` |
 | unidirectional streams a QUIC client allows | ≥ 1024 | no credit for 10 s kicks `too_slow` |
@@ -791,7 +796,7 @@ Content-Type: text/plain
 | QUIC keep-alive / idle timeout | 10 s / 30 s | |
 | token grace after `exp` | 0 s | `kicked` `token_expired` |
 | HTTP-send track idle close | 60 s | |
-| lossy queue per listener | 256 frames or 4 MiB default | overflow drops new lossy frames |
+| lossy queue per listener | 1024 frames or 4 MiB default, 1 s | overflow drops the oldest lossy frames |
 | reliable queue per listener | 8 MiB default | overflow kicks `too_slow` |
 | control queue per session | 1024 messages | overflow kicks `too_slow` |
 | QUIC close codes | `0` normal, `1` kicked (reason bytes = kick reason) | `0` + `server_shutdown` on shutdown |

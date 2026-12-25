@@ -271,9 +271,9 @@ Each value can be set as an environment variable or as the matching flag
 | `STREAM_MAX_MEMBERS` | 256 | sessions per room |
 | `STREAM_MAX_ROOMS_PER_OWNER` | 200 | rooms per account |
 | `STREAM_MAX_TRACKS_PER_SESSION` | 32 | open tracks per session |
-| `STREAM_MAX_SESSIONS_PER_ACCOUNT` | 64 | live sessions of one account across all rooms and transports, HTTP virtual sessions included (beyond it: `kicked too_many_sessions`, or `409` for HTTP send) |
+| `STREAM_MAX_SESSIONS_PER_ACCOUNT` | 2048 | live sessions of one account across all rooms and transports, HTTP virtual sessions included (beyond it: `kicked too_many_sessions`, or `409` for HTTP send) |
 | `STREAM_MAX_CONNECTIONS` | 10000 | concurrent QUIC + WebSocket connections; beyond it new ones are refused before any token check (QUIC `CONNECTION_REFUSED`, WebSocket `503 server_busy`) |
-| `STREAM_LOSSY_QUEUE_FRAMES`, `STREAM_LOSSY_QUEUE_BYTES` | 256, 4 MiB | lossy queue per listener (overflow drops frames) |
+| `STREAM_LOSSY_QUEUE_FRAMES`, `STREAM_LOSSY_QUEUE_BYTES` | 1024, 4 MiB | lossy queue per listener (overflow drops the oldest frames) |
 | `STREAM_RELIABLE_QUEUE_BYTES` | 8 MiB | reliable queue per listener (overflow kicks `too_slow`) |
 | `STREAM_WORKER_THREADS` | CPUs, at most 4 | async runtime worker threads. More rarely helps a relay: on a 14-core host, 4 workers delivered the same frames as 14 with 4–7× less CPU and lower latency. Raise it only for hosts pushing hundreds of MB/s |
 | `RUST_LOG` | `info,tower_http=warn,quinn=warn` | log filter (logs go to stderr) |
@@ -298,7 +298,7 @@ the server has no rate limits yet (see `docs/DESIGN.md` §8).
 | JSON request body | 256 KiB |
 | HTTP | HTTP/1.1; request head within 10 s, body within 30 s; at most 10000 plain HTTP connections |
 | reliable tracks | at most 512 open per room; QUIC clients must allow the server 1024 concurrent unidirectional streams |
-| sessions | 64 live sessions per account, 10000 connections per server (both configurable) |
+| sessions | 2048 live sessions per account, 10000 connections per server (both configurable) |
 | room name | up to 100 characters; `""` means unnamed |
 | track name | 1–64 characters from `A-Z a-z 0-9 . _ -` |
 | content type | 1–127 printable ASCII characters |

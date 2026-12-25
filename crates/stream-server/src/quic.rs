@@ -33,7 +33,7 @@ use crate::SERVER_SHUTDOWN;
 use crate::config::Config;
 use crate::hub::Hub;
 use crate::live::{Dropped, Inbound, Src};
-use crate::outbox::{Close, Item, Next, Outbox, Wire};
+use crate::outbox::{Close, Item, Lossy, Next, Outbox, Wire};
 use crate::session::{Flow, Hello, Session, SessionCtx, StreamGuard};
 use crate::tls;
 
@@ -65,6 +65,9 @@ const CLOSE_GRACE: Duration = Duration::from_secs(1);
 /// Shortest and longest quiet time a close waits for streams that may still be arriving.
 const SETTLE_MIN: Duration = Duration::from_millis(25);
 const SETTLE_MAX: Duration = Duration::from_millis(250);
+/// Datagrams quinn holds per connection. Small, because it only drops by size: a slow
+/// listener's backlog belongs in the outbox, which drops by age too.
+const DATAGRAM_SEND_BUFFER: usize = 32 * 1024;
 
 /// Binds the QUIC endpoint.
 pub fn endpoint(config: &Config, certs: Arc<tls::CertStore>) -> anyhow::Result<quinn::Endpoint> {
@@ -84,6 +87,7 @@ pub fn endpoint(config: &Config, certs: Arc<tls::CertStore>) -> anyhow::Result<q
     transport.stream_receive_window(stream_window);
     transport.keep_alive_interval(Some(config.keep_alive));
     transport.max_idle_timeout(Some(quinn::IdleTimeout::try_from(config.idle_timeout)?));
+    transport.datagram_send_buffer_size(DATAGRAM_SEND_BUFFER);
     let server = tls::quic_server_config(certs, transport)?;
     let endpoint = quinn::Endpoint::server(server, config.quic_addr).map_err(|e| {
         anyhow::anyhow!(
@@ -266,14 +270,16 @@ async fn drive(conn: &Connection, recv: RecvStream, session: &mut Session, out: 
     let mut pending: HashSet<u32> = HashSet::new();
     let mut leaving = false;
     let mut authority = session.authority_timer();
+    let mut checking = FuturesUnordered::new();
     let expiry = tokio::time::sleep_until(session.deadline());
     tokio::pin!(expiry);
     loop {
         tokio::select! {
             biased;
             () = out.closed() => break,
-            _ = authority.tick() => {
-                if !session.check_authority().await {
+            _ = authority.tick(), if checking.is_empty() => checking.push(session.check_authority()),
+            Some((token, allowed)) = checking.next(), if !checking.is_empty() => {
+                if !allowed && session.uses(&token) {
                     out.close(Close::Kick(KickReason::Unauthorized, "Stream access could not be confirmed.".to_owned()));
                     break;
                 }
@@ -600,13 +606,16 @@ impl Writer {
 /// Sends lossy frames as they are queued: as datagrams when they fit, else each on its own
 /// uni stream. Stream writes run concurrently (a lossy frame never waits behind another),
 /// holding at most `budget` bytes; a frame over the budget, or without stream credit right
-/// now, is dropped and counted.
+/// now, is dropped and counted. A datagram waits here for room in quinn's buffer, so newer
+/// frames wait in the outbox.
 async fn lossy_loop(conn: Connection, out: Arc<Outbox>, budget: usize) {
     let mut writing = FuturesUnordered::new();
     let mut held = 0usize;
+    let mut datagram: Option<Bytes> = None;
     loop {
-        let next = tokio::select! {
+        let data = tokio::select! {
             biased;
+            () = out.closed() => return,
             Some(done) = writing.next(), if !writing.is_empty() => {
                 let (len, written): (usize, Result<(), Fail>) = done;
                 held -= len;
@@ -616,27 +625,30 @@ async fn lossy_loop(conn: Connection, out: Arc<Outbox>, budget: usize) {
                 }
                 continue;
             }
-            next = out.next_lossy() => next,
-        };
-        let data = match next {
-            Next::Lossy(lossy) => lossy.data,
-            Next::Closed(_) => return,
-            Next::Item(_) => continue,
-        };
-        let fits = conn
-            .max_datagram_size()
-            .is_some_and(|max| data.len() <= max);
-        if fits {
-            match conn.send_datagram(data.clone()) {
-                Ok(()) => continue,
-                Err(SendDatagramError::ConnectionLost(_)) => {
-                    gone(&conn, &out);
-                    return;
+            sent = conn.send_datagram_wait(datagram.clone().unwrap_or_default()), if datagram.is_some() => {
+                let data = datagram.take().unwrap_or_default();
+                match sent {
+                    Ok(()) => continue,
+                    Err(SendDatagramError::ConnectionLost(_)) => {
+                        gone(&conn, &out);
+                        return;
+                    }
+                    // Too large after all (the path MTU shrank) or unsupported: use a stream.
+                    Err(_) => data,
                 }
-                // Too large after all (the path MTU shrank) or unsupported: use a stream.
-                Err(_) => {}
             }
-        }
+            next = out.next_lossy(), if datagram.is_none() => match next {
+                Next::Lossy(Lossy { data, .. }) => {
+                    if conn.max_datagram_size().is_some_and(|max| data.len() <= max) {
+                        datagram = Some(data);
+                        continue;
+                    }
+                    data
+                }
+                Next::Closed(_) => return,
+                Next::Item(_) => continue,
+            },
+        };
         let len = data.len();
         if held > 0 && held + len > budget {
             out.count_dropped();

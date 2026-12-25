@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use lru::LruCache;
+use sha2::{Digest, Sha256};
 use silicon_accounts_client::{
     AccountSummary, AccountsClient, Error as AccountsError, Jwks, TokenError, VerifyOptions,
     verify_access_token,
@@ -51,7 +52,7 @@ pub enum AuthError {
         /// What to do.
         hint: &'static str,
     },
-    /// The JWKS could not be fetched.
+    /// Silicon Accounts could not be asked.
     #[error("Silicon Stream can't reach Silicon Accounts to check the access token right now.")]
     Unavailable,
 }
@@ -89,6 +90,17 @@ struct Cached {
     expires: Instant,
 }
 
+/// How the last question to Accounts about one token went.
+#[derive(Default)]
+enum Asked {
+    #[default]
+    Never,
+    /// Active, as of when it was asked.
+    Confirmed(Instant),
+    /// Refused or unanswered, and when that was known.
+    Failed(Instant, AuthError),
+}
+
 /// The Silicon Accounts side of the server.
 pub struct Accounts {
     client: AccountsClient,
@@ -100,6 +112,10 @@ pub struct Accounts {
     fetching: tokio::sync::Mutex<()>,
     by_uuid: Mutex<LruCache<Uuid, Cached>>,
     by_id: Mutex<LruCache<String, (Uuid, Instant)>>,
+    /// By the token's SHA-256, never the token. The inner lock is held while asking, so one
+    /// token is asked about once however many sessions and requests present it.
+    asked: Mutex<LruCache<[u8; 32], Arc<tokio::sync::Mutex<Asked>>>>,
+    confirmed_for: Duration,
 }
 
 impl Accounts {
@@ -126,12 +142,15 @@ impl Accounts {
             fetching: tokio::sync::Mutex::new(()),
             by_uuid: Mutex::new(LruCache::new(capacity)),
             by_id: Mutex::new(LruCache::new(capacity)),
+            asked: Mutex::new(LruCache::new(capacity)),
+            confirmed_for: config.authority_interval / 2,
         })
     }
 
     /// Verifies an access token: EdDSA signature by a JWKS key, `exp`/`nbf`, `aud` = the app
     /// id and `iss` = `ACCOUNTS_ISSUER`. An unknown key triggers one JWKS refetch (at most
-    /// every 30 s, `jwks_refetch_interval`), which is how key rotation shows up.
+    /// every 30 s, `jwks_refetch_interval`), which is how key rotation shows up. Accounts must
+    /// also have confirmed the token within half the `authority_interval` (30 s).
     pub async fn verify(&self, token: &str) -> Result<Identity, AuthError> {
         let token = token.trim();
         if token.is_empty() {
@@ -175,6 +194,39 @@ impl Accounts {
         };
         let expires_at =
             OffsetDateTime::from_unix_timestamp(claims.exp).map_err(|_| bad_claims("exp"))?;
+        self.confirm(token, &claims.sub).await?;
+        let account = AccountRef { uuid, id, kind };
+        self.seed(&account);
+        Ok(Identity {
+            token: silicon_stream_proto::Token::new(token),
+            account,
+            expires_at,
+        })
+    }
+
+    /// Makes sure Accounts confirmed the token recently, asking when it has not.
+    async fn confirm(&self, token: &str, sub: &str) -> Result<(), AuthError> {
+        let arrived = Instant::now();
+        let last = lock(&self.asked)
+            .get_or_insert(Sha256::digest(token.as_bytes()).into(), Arc::default)
+            .clone();
+        let mut last = last.lock().await;
+        match &*last {
+            Asked::Confirmed(at) if at.elapsed() < self.confirmed_for => return Ok(()),
+            // Whoever asked while this call waited got this answer; it holds for both.
+            Asked::Failed(at, e) if *at >= arrived => return Err(e.clone()),
+            _ => {}
+        }
+        let asking = Instant::now();
+        let answer = self.ask(token, sub).await;
+        *last = match &answer {
+            Ok(()) => Asked::Confirmed(asking),
+            Err(e) => Asked::Failed(Instant::now(), e.clone()),
+        };
+        answer
+    }
+
+    async fn ask(&self, token: &str, sub: &str) -> Result<(), AuthError> {
         let live = self
             .app()?
             .introspect(token)
@@ -183,20 +235,14 @@ impl Accounts {
         if !live.active
             || live.token_type.as_deref() != Some("access_token")
             || live.client_id.as_deref() != Some(&self.app_id)
-            || live.sub.as_deref() != Some(&claims.sub)
+            || live.sub.as_deref() != Some(sub)
         {
             return Err(AuthError::invalid(
                 "Silicon Accounts did not confirm an active Stream access token.",
                 "Renew the Stream access token or sign in again.",
             ));
         }
-        let account = AccountRef { uuid, id, kind };
-        self.seed(&account);
-        Ok(Identity {
-            token: silicon_stream_proto::Token::new(token),
-            account,
-            expires_at,
-        })
+        Ok(())
     }
 
     pub(crate) fn app(&self) -> Result<silicon_accounts_client::AppClient<'_>, AuthError> {

@@ -8,7 +8,7 @@ use std::time::Duration;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::response::Response;
 use bytes::Bytes;
-use futures::stream::{SplitSink, SplitStream};
+use futures::stream::{FuturesUnordered, SplitSink, SplitStream};
 use futures::{SinkExt, StreamExt};
 use silicon_stream_proto::{
     ClientMsg, KickReason, MAX_CONTROL_BYTES, ServerMsg, Via, WS_CLOSE_KICKED, WS_HEADER_LEN,
@@ -47,6 +47,8 @@ pub fn upgrade(
     upgrade
         .max_message_size(max)
         .max_frame_size(max)
+        // The default 128 KiB is held per connection, and most sessions only listen.
+        .read_buffer_size(8 * 1024)
         .on_upgrade(move |socket| {
             let tracker = hub.tracker.clone();
             tracker.track_future(async move {
@@ -153,14 +155,16 @@ async fn drive(hub: &Hub, mut source: Source, session: &mut Session, out: &Arc<O
     let mut last_seen = Instant::now();
     let mut idle_check = tokio::time::interval(hub.config.keep_alive.min(idle_timeout));
     let mut authority = session.authority_timer();
+    let mut checking = FuturesUnordered::new();
     let expiry = tokio::time::sleep_until(session.deadline());
     tokio::pin!(expiry);
     loop {
         tokio::select! {
             biased;
             () = out.closed() => break,
-            _ = authority.tick() => {
-                if !session.check_authority().await {
+            _ = authority.tick(), if checking.is_empty() => checking.push(session.check_authority()),
+            Some((token, allowed)) = checking.next(), if !checking.is_empty() => {
+                if !allowed && session.uses(&token) {
                     out.close(Close::Kick(KickReason::Unauthorized, "Stream access could not be confirmed.".to_owned()));
                     break;
                 }

@@ -107,6 +107,9 @@ receive (unless it joined with `receive: false`). A session never receives its o
   every 30 s) when verification fails, which is how key rotation shows up. Check `iss` against
   `ACCOUNTS_ISSUER` (defaults to `ACCOUNTS_URL`). Pattern to copy:
   `crates/calc-api/src/accounts.rs` in Silicon Calc.
+- The server also asks Accounts whether the token is still active, once per token, and
+  remembers a yes for 30 s. Live sessions are checked every 60 s beside their frame loop, so a
+  slow answer never holds up frames; only a refusal ends a session, not an outage.
 - Claims used: `sub` (uuid), `id` (c:/si: id at issue), `kind`, `exp`.
 - Long sessions: access tokens last ≤ 30 minutes. A live session must send `reauth` with a
   fresh token of the **same `sub`** before its current token's `exp`. The server ends the session at expiry with reason `token_expired`.
@@ -220,14 +223,16 @@ session per (account, room) with `via: "http"`, opening the named track on first
 
 ### 4.4 Fan-out, backpressure and limits (low requirements)
 - Payloads are `bytes::Bytes`; fan-out clones the handle, never the data.
-- Per listener session: a lossy queue (default 256 frames or 4 MiB) — when full, new lossy
-  frames for that listener are dropped and counted; a reliable queue (default 8 MiB) — when
+- Per listener session: a lossy queue (default 1024 frames or 4 MiB) — when full, the oldest
+  lossy frames for that listener are dropped and counted, as are frames that waited longer
+  than 1 s; a reliable queue (default 8 MiB) — when
   full the listener is kicked with `too_slow` (memory stays bounded; a slow reader can't hurt
   others). Every session also has a control queue of 1024 messages, with the same `too_slow`
   consequence.
 - One writer task per session drains its queues to the transport. Over QUIC it runs two
   loops: one writes control messages and reliable frames in order, the other sends lossy
-  frames (datagrams at once, lossy streams concurrently within the lossy byte budget), so a
+  frames (datagrams as quinn's 32 KiB send buffer has room, so a backlog stays in the lossy
+  queue; lossy streams concurrently within the lossy byte budget), so a
   reliable stream waiting for flow control never holds back lossy frames. Control messages
   still wait behind reliable frames queued before them. Over WebSocket everything goes out on
   one socket in order.
@@ -238,7 +243,7 @@ session per (account, room) with `via: "http"`, opening the named track on first
   forever.
 - Defaults (env-overridable): `STREAM_MAX_FRAME_BYTES` 1 MiB, `STREAM_MAX_MEMBERS` 256 per room,
   `STREAM_MAX_ROOMS_PER_OWNER` 200, `STREAM_MAX_TRACKS_PER_SESSION` 32,
-  `STREAM_MAX_SESSIONS_PER_ACCOUNT` 64 (live sessions of one account across all rooms and
+  `STREAM_MAX_SESSIONS_PER_ACCOUNT` 2048 (live sessions of one account across all rooms and
   transports, HTTP virtual sessions included; beyond it `hello` is kicked `too_many_sessions`
   and HTTP send answers `409 too_many_sessions`), `STREAM_MAX_CONNECTIONS` 10000 (concurrent
   QUIC + WebSocket connections; beyond it new ones are refused before any token check: QUIC

@@ -18,6 +18,8 @@ use time::OffsetDateTime;
 use tokio::sync::Notify;
 use uuid::Uuid;
 
+use crate::accounts::{AuthError, Identity};
+use crate::http::Failure;
 use crate::hub::{Hub, SessionPermit};
 use crate::live::{Dropped, Inbound, JoinError, JoinRequest, LiveRoom, NO_SUCH_ROOM};
 use crate::outbox::{Close, Outbox};
@@ -420,28 +422,29 @@ impl Session {
         timer
     }
 
-    pub async fn check_authority(&self) -> bool {
-        let Ok(identity) = self.hub.accounts.verify(self.token.expose()).await else {
-            return false;
-        };
-        identity.account.uuid == self.account.uuid && self.refresh_membership(&identity).await
+    /// Asks Accounts and Organizations whether the session may go on, and says which token was
+    /// checked. It borrows nothing, so it runs beside the frame loop. Only a refusal is
+    /// `false`: when they cannot be asked, the token's own expiry still ends the session.
+    pub fn check_authority(&self) -> impl Future<Output = (Token, bool)> + Send + 'static {
+        let (hub, ctx) = (self.hub.clone(), self.ctx.clone());
+        let (uuid, token) = (self.account.uuid, self.token.clone());
+        async move {
+            let allowed = match hub.accounts.verify(token.expose()).await {
+                Ok(identity) => {
+                    identity.account.uuid == uuid
+                        && refresh_membership(&hub, &ctx, &identity)
+                            .await
+                            .map_or_else(|e| e.code() == "organizations_unavailable", |()| true)
+                }
+                Err(e) => matches!(e, AuthError::Unavailable),
+            };
+            (token, allowed)
+        }
     }
 
-    async fn refresh_membership(&self, identity: &crate::accounts::Identity) -> bool {
-        let policy = self.ctx.room.with_config(|c| c.organization.clone());
-        if policy.is_none() {
-            return true;
-        }
-        let Ok(membership) = self
-            .hub
-            .organizations
-            .membership(identity, policy.as_ref())
-            .await
-        else {
-            return false;
-        };
-        self.ctx.room.refresh_membership(self.ctx.id, membership);
-        true
+    /// Whether `token` is still the session's (a `reauth` may have replaced it).
+    pub fn uses(&self, token: &Token) -> bool {
+        self.token == *token
     }
 
     fn push(&self, msg: ServerMsg) {
@@ -495,7 +498,10 @@ impl Session {
     async fn reauth(&mut self, token: &Token) -> Flow {
         match self.hub.accounts.verify(token.expose()).await {
             Ok(identity) if identity.account.uuid == self.account.uuid => {
-                if !self.refresh_membership(&identity).await {
+                if refresh_membership(&self.hub, &self.ctx, &identity)
+                    .await
+                    .is_err()
+                {
                     return Flow::Kick(
                         KickReason::Unauthorized,
                         "Organization access could not be verified.".into(),
@@ -616,6 +622,23 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.end(MemberLeftReason::Disconnected);
     }
+}
+
+/// Looks up the account's current membership in the room's organization, if it has one.
+async fn refresh_membership(
+    hub: &Hub,
+    ctx: &SessionCtx,
+    identity: &Identity,
+) -> Result<(), Failure> {
+    let Some(policy) = ctx.room.with_config(|c| c.organization.clone()) else {
+        return Ok(());
+    };
+    let membership = hub
+        .organizations
+        .membership(identity, Some(&policy))
+        .await?;
+    ctx.room.refresh_membership(ctx.id, membership);
+    Ok(())
 }
 
 /// `exp` + grace as a tokio deadline (capped at a year, so no overflow).
