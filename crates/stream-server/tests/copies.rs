@@ -122,7 +122,7 @@ async fn a_change_on_one_copy_is_seen_on_the_other() {
     for t in [a, b] {
         let (_, seen) = t.get(&path, &ALICE).await;
         let seen: Room = serde_json::from_value(seen).unwrap();
-        let RoomLive::Lists { members, .. } = seen.live else {
+        let RoomLive::Full { members, .. } = seen.live else {
             panic!("{seen:?}")
         };
         assert_eq!(members.len(), 2);

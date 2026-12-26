@@ -231,7 +231,7 @@ impl Registry {
             return Err(InsertError::TooManyRooms);
         }
         let id = config.id;
-        let room = Arc::new(LiveRoom::owned(config, self.lease.clone()));
+        let room = Arc::new(LiveRoom::new(config, self.lease.clone()));
         rooms.by_id.insert(id, room.clone());
         rooms.by_owner.entry(owner).or_default().insert(id);
         Ok(room)

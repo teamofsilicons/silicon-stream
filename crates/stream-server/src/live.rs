@@ -281,13 +281,8 @@ pub struct LiveRoom {
 }
 
 impl LiveRoom {
-    /// A room with nobody in it, which only this program runs.
-    pub fn new(config: RoomConfig) -> Self {
-        Self::owned(config, Arc::new(Lease::forever()))
-    }
-
     /// A room with nobody in it, which this copy runs as long as `lease` is valid.
-    pub fn owned(config: RoomConfig, lease: Arc<Lease>) -> Self {
+    pub fn new(config: RoomConfig, lease: Arc<Lease>) -> Self {
         Self {
             id: config.id,
             gate: Arc::new(Gate::new(lease)),
@@ -1109,7 +1104,7 @@ mod tests {
 
     fn room(join: Rule<Acct>, send: Rule<Acct>) -> LiveRoom {
         let now = OffsetDateTime::now_utc();
-        LiveRoom::new(RoomConfig {
+        let config = RoomConfig {
             organization: None,
             id: Uuid::now_v7(),
             name: String::new(),
@@ -1118,7 +1113,8 @@ mod tests {
             send,
             created_at: now,
             updated_at: now,
-        })
+        };
+        LiveRoom::new(config, Arc::new(Lease::forever()))
     }
 
     fn outbox() -> Arc<Outbox> {
