@@ -15,7 +15,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  CARGO_TERM_COLOR: always
+  # No colors: the last steps look for words at the start of a line.
+  CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: "0"
 
 jobs:
@@ -37,66 +38,95 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         with:
-          toolchain: "1.98"
+          toolchain: "1.101"
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       # From here on every step runs, also after one that failed: one run shows everything that is wrong.
+      # Each one keeps its output in a file too, for the last steps. (`shell: bash` also fails when what is before
+      # `tee` fails.)
       - name: Server tests, with Postgres
         if: ${{ !cancelled() }}
+        shell: bash
         env:
           # A made-up database on this machine only. Without it the tests that need Postgres skip themselves.
           STREAM_TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres
         run: |
           if [ ! -d migrations ]; then echo "::warning::The part with Postgres is not there yet: only the older tests run."; fi
-          cargo test --locked -p silicon-stream-server --no-fail-fast
+          cargo test --locked -p silicon-stream-server --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/1-server-tests.log"
 
       - name: Client tests, with the real server
         if: ${{ !cancelled() }}
+        shell: bash
         env:
           # Named here, so that the end-to-end tests fail if the server is missing. They would skip themselves.
           STREAM_SERVER_BIN: ${{ github.workspace }}/target/debug/stream-server
         run: |
-          cargo build --locked -p silicon-stream-server
-          cargo test --locked -p silicon-stream-cli --no-fail-fast
+          cargo build --locked -p silicon-stream-server 2>&1 | tee "$RUNNER_TEMP/2-server-build.log"
+          cargo test --locked -p silicon-stream-cli --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/3-client-tests.log"
 
       - name: Every setting is in .env.example
         if: ${{ !cancelled() }}
+        shell: bash
         run: |
-          set -o pipefail
-          cargo run --quiet --locked -p silicon-stream-server --bin stream-server -- serve --help | python3 deploy/pods/check-settings.py
+          cargo run --quiet --locked -p silicon-stream-server --bin stream-server -- serve --help |
+            python3 deploy/pods/check-settings.py 2>&1 | tee "$RUNNER_TEMP/4-settings.log"
 
+      # The program of the container tests has to be named: the workspace leaves it out.
       - name: Format and lint
         if: ${{ !cancelled() }}
+        shell: bash
         run: |
-          cargo fmt --all --check
-          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo fmt --all --check 2>&1 | tee "$RUNNER_TEMP/5-format.log"
+          cargo clippy --workspace --all-targets --locked -- -D warnings 2>&1 | tee "$RUNNER_TEMP/6-lint.log"
+          cargo clippy --locked -p silicon-stream-cli --test two-copies -- -D warnings 2>&1 | tee "$RUNNER_TEMP/6-lint-two-copies.log"
 
       - name: Image
         id: image
         if: ${{ !cancelled() }}
+        shell: bash
         run: |
-          docker build --progress=plain -t stream-server:check .
+          docker build --progress=plain -t stream-server:check . 2>&1 | tee "$RUNNER_TEMP/7-image.log"
           docker image inspect stream-server:check --format '{{.Architecture}}, {{.Size}} bytes, user {{.Config.User}}'
           docker run --rm --read-only stream-server:check --version
 
-      - name: The program of the two tests below compiles
-        if: ${{ !cancelled() }}
-        run: cargo clippy --locked -p silicon-stream-cli --test two-copies -- -D warnings
-
       # This is how Stream runs now, so it has to pass.
-      - name: One copy test, with and without QUIC
+      - name: One copy test
         if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        shell: bash
         timeout-minutes: 20
-        env:
-          STREAM_IMAGE: stream-server:check
-        run: bash deploy/pods/two-copies.sh --copies 1 --quic both
+        run: bash deploy/pods/test.sh stream-server:check 2>&1 | tee "$RUNNER_TEMP/8-one-copy.log"
 
       # Stream may run as two copies only when this passes. Until then a failure here does not make the run red.
       - name: Two copies test (may fail for now, Stream runs as one copy)
         if: ${{ !cancelled() && steps.image.outcome == 'success' }}
         continue-on-error: true
+        shell: bash
         timeout-minutes: 25
         env:
           STREAM_IMAGE: stream-server:check
-        run: bash deploy/pods/two-copies.sh --copies 2
+        run: bash deploy/pods/two-copies.sh --copies 2 2>&1 | tee "$RUNNER_TEMP/two-copies.txt"
+
+      - name: One copy test without QUIC (may fail, Stream runs with QUIC)
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        timeout-minutes: 15
+        env:
+          STREAM_IMAGE: stream-server:check
+        run: bash deploy/pods/two-copies.sh --copies 1 --quic off 2>&1 | tee "$RUNNER_TEMP/no-quic.txt"
+
+      # The page of a run shows these lines to everybody, without signing in. The logs hold no secret: the tests make
+      # up everything they use. GitHub shows ten lines for each step, so compile errors come first.
+      - name: The most important lines of what failed
+        if: ${{ failure() }}
+        shell: bash
+        run: bash deploy/pods/annotations.sh error "$RUNNER_TEMP"/*.log
+
+      # The same for the two tests that may fail, and what the first one measured.
+      - name: What the container tests say
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          bash deploy/pods/annotations.sh measured "$RUNNER_TEMP/8-one-copy.log"
+          bash deploy/pods/annotations.sh notice "$RUNNER_TEMP/two-copies.txt" "$RUNNER_TEMP/no-quic.txt"

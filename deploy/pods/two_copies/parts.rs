@@ -15,7 +15,7 @@ use uuid::Uuid;
 use super::neighbours::{ALICE, BOB, CAROL, MALLORY, NEVER_IN_LOGS, ORG, User};
 use super::person::{Person, Track, WAIT, Way, What};
 use super::slow::{Slow, quic_endpoint, tls};
-use super::world::{Door, SHARED, World, id_of};
+use super::world::{CERTIFICATE, Door, SHARED, World, id_of};
 
 const COPIES: [Door; 2] = [Door::Copy(1), Door::Copy(2)];
 /// A copy with nothing to do ends within this.
@@ -1194,7 +1194,7 @@ pub async fn listen() {
             .env("SILICON_HOME", "/tmp/bob")
             .env("SILICON_STREAM_BACKEND_URL", Door::Front.http())
             .env("SILICON_ACCOUNTS_BACKEND_URL", &world.neighbours.accounts)
-            .env("STREAM_CA_CERT", format!("{SHARED}/fullchain.pem"))
+            .env("STREAM_CA_CERT", CERTIFICATE)
             .kill_on_drop(true);
         command
     };

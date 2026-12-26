@@ -84,10 +84,17 @@ one() {
     -v "$world-shared:/shared:ro" -e STREAM_COPY_SECRET
     -e "DATABASE_URL=postgres://postgres:test@127.0.0.1:5432/postgres")
   docker volume create "${labels[@]}" "$world-shared" >/dev/null || exit 1
+  local own=()
+  if [ "$quic" = on ]; then
+    # The test program makes the certificate. Every copy finds it where a pod has it.
+    docker volume create "${labels[@]}" "$world-certificate" >/dev/null || exit 1
+    own=(-v "$world-certificate:/certificate")
+    pod+=(-v "$world-certificate:/certificate:ro")
+  fi
   # Open for reading and writing, so that nobody waits for the other end.
   mkfifo "$STREAM_TEST_DIR/$quic-$part" && exec 3<>"$STREAM_TEST_DIR/$quic-$part" || exit 1
   docker run -i --name "$world" "${labels[@]}" --network none --add-host quic.stream.test:127.0.0.1 \
-    -e "STREAM_QUIC=$quic" -e STREAM_TEST_COPIES -v "$world-shared:/shared" "$run:test" "$part" <"$STREAM_TEST_DIR/$quic-$part" 2>&1 |
+    -e "STREAM_QUIC=$quic" -e STREAM_TEST_COPIES -v "$world-shared:/shared" ${own[@]+"${own[@]}"} "$run:test" "$part" <"$STREAM_TEST_DIR/$quic-$part" 2>&1 |
     while IFS= read -r line; do
       case $line in
         "@ "*)
@@ -143,6 +150,7 @@ for mode in $modes; do
     wanted+=("$mode:$name")
   done < <(parts "$STREAM_TEST_COPIES" "$mode")
 done
+[ ${#wanted[@]} -gt 0 ] || { echo "there is nothing to test" >&2; exit 2; }
 docker version >/dev/null || { echo "Docker does not answer" >&2; exit 1; }
 
 run=stream-two-copies-$$-$RANDOM

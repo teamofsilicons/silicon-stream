@@ -12,7 +12,8 @@ The server is built to run as several copies at once, but that is not switched o
 | `Dockerfile` (top folder) | Builds the image: one program for ARM Linux, about nothing else |
 | `deploy/pod.yaml` | What Stream needs from the infrastructure |
 | `.env.example` | Every setting |
-| `two-copies.sh` | Tests one copy or two copies of the finished image |
+| `test.sh` | Runs all backend tests against a finished image. This has to pass before anything goes live |
+| `two-copies.sh` | Does the work for `test.sh`, and also tests two copies |
 | `two_copies.rs`, `two_copies/`, `test.Dockerfile` | The test's own program, its list of parts and its image |
 | `check-settings.py` | Checks that `.env.example` has every setting |
 
@@ -55,7 +56,14 @@ only make everybody's break longer.
 You need Docker and nothing else:
 
 ```sh
-bash deploy/pods/two-copies.sh --copies 1  # one copy, as it runs now
+docker build -t stream-server .
+bash deploy/pods/test.sh stream-server     # one copy, as it runs now
+```
+
+`two-copies.sh` can do more:
+
+```sh
+bash deploy/pods/two-copies.sh --copies 1  # the same as test.sh, and it builds the image
 bash deploy/pods/two-copies.sh             # two copies
 bash deploy/pods/two-copies.sh --list      # the names of the parts
 bash deploy/pods/two-copies.sh ws stop     # only these parts

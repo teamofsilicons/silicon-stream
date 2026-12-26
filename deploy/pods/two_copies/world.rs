@@ -30,6 +30,10 @@ const FRONT_QUIC: u16 = 8443;
 /// This folder is `/shared`, read-only, in every copy.
 pub const SHARED: &str = "/shared";
 
+/// Where a pod has QUIC's certificate and its key. The copies have this folder too, read-only.
+pub const CERTIFICATE: &str = "/certificate/tls.crt";
+const KEY: &str = "/certificate/tls.key";
+
 /// Where somebody arrives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Door {
@@ -197,8 +201,8 @@ impl World {
             all.extend([
                 ("STREAM_PUBLIC_QUIC_HOST", QUIC_NAME.to_owned()),
                 ("STREAM_PUBLIC_QUIC_PORT", FRONT_QUIC.to_string()),
-                ("STREAM_TLS_CERT", format!("{SHARED}/fullchain.pem")),
-                ("STREAM_TLS_KEY", format!("{SHARED}/privkey.pem")),
+                ("STREAM_TLS_CERT", CERTIFICATE.to_owned()),
+                ("STREAM_TLS_KEY", KEY.to_owned()),
             ]);
         } else {
             // Nothing else about QUIC: the copies have to work without it.
@@ -465,13 +469,8 @@ fn udp_ports() -> Vec<String> {
 fn make_certificate() -> String {
     let made =
         rcgen::generate_simple_self_signed(vec![QUIC_NAME.to_owned()]).expect("a certificate");
-    std::fs::write(format!("{SHARED}/fullchain.pem"), made.cert.pem())
-        .expect("writing the certificate");
-    std::fs::write(
-        format!("{SHARED}/privkey.pem"),
-        made.signing_key.serialize_pem(),
-    )
-    .expect("writing its key");
+    std::fs::write(CERTIFICATE, made.cert.pem()).expect("writing the certificate");
+    std::fs::write(KEY, made.signing_key.serialize_pem()).expect("writing its key");
     made.cert.pem()
 }
 
