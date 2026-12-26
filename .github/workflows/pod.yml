@@ -60,6 +60,12 @@ jobs:
           cargo build --locked -p silicon-stream-server
           cargo test --locked -p silicon-stream-cli --no-fail-fast
 
+      - name: Every setting is in .env.example
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          cargo run --quiet --locked -p silicon-stream-server --bin stream-server -- serve --help | python3 deploy/pods/check-settings.py
+
       - name: Format and lint
         if: ${{ !cancelled() }}
         run: |

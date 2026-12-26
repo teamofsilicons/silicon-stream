@@ -1,0 +1,85 @@
+# Stream in pods
+
+Last updated: 2026-12-26
+
+A **pod** is one running copy of the server in its own small box. Stream runs as two or more copies. Any copy can stop at any moment.
+
+| File | What it is |
+|---|---|
+| `Dockerfile` (top folder) | Builds the image: one program for ARM Linux, about nothing else |
+| `deploy/pod.yaml` | What Stream needs from the infrastructure |
+| `.env.example` | Every setting |
+| `two-copies.sh` | Tests two copies of the finished image |
+| `two_copies.rs`, `two_copies/` | The test's own program |
+| `check-settings.py` | Checks that `.env.example` has every setting |
+
+## How it works
+
+- Rooms and their rules are in Postgres. Nothing is on the disk, which is read-only.
+- Each room with people in it has one **home copy**. Everything live in that room happens there.
+- You may arrive at any copy. If the home of your room is another copy, yours passes everything on.
+- Frames are never stored.
+
+The commands of the image are `/server serve`, `/server migrate` (once before each update) and `/server move-data`.
+
+### The ways in
+
+- **HTTP and WebSocket:** `backend.stream.teamofsilicons.com`, to TCP port 8080 in the pod. HTTPS ends in front of the pod.
+- **QUIC:** `quic.stream.teamofsilicons.com`, UDP port 443 outside, to UDP port 8781 in the pod. It goes through a second load balancer that
+  passes packets on without opening them.
+- **Between copies:** TCP 8080 and UDP 8781. Copies must be able to reach each other on both.
+
+QUIC's encryption ends in the pod. That is why the pod needs the certificate for `quic.stream.teamofsilicons.com` and its key, as two read-only
+files. `STREAM_TLS_CERT` and `STREAM_TLS_KEY` say where they are. The server reads them again within a minute when they change.
+
+## Run two copies on your computer
+
+You need Docker and nothing else:
+
+```sh
+bash deploy/pods/two-copies.sh            # everything
+bash deploy/pods/two-copies.sh --list     # the names of the parts
+bash deploy/pods/two-copies.sh ws stop    # only these parts
+```
+
+The script builds the image, starts Postgres and two copies with a read-only disk for every part, and checks what `two-copies.sh --list` says. It
+opens no ports on your computer and removes everything it started, also after a failure. All people, rooms and neighbours in it are made up.
+
+| Setting | What it does |
+|---|---|
+| `STREAM_IMAGE` | Test this image, don't build one |
+| `STREAM_PARTS_AT_ONCE` | How many parts run side by side (4) |
+
+## Move the rooms of the old server
+
+The old server keeps the settings of all rooms in one file, `rooms.json`. This copies them into Postgres:
+
+```sh
+/server migrate
+/server move-data --from /path/to/rooms.json
+```
+
+- The file is only read. Everything arrives, or nothing does.
+- At the end it reads all rooms back and compares the number and a checksum with the file.
+- You can run it again with a newer file, for example once as a rehearsal and once at the real move. It takes over what changed in the file.
+- **It stops and changes nothing when something is unclear.** For example: a field it doesn't know, a room twice, or a room that was changed or
+  deleted in Postgres since the last run. It says how many rooms and which ids.
+- Rooms that an earlier run copied and that are missing in the new file stop it too. With `--remove-missing` it removes them from Postgres. An
+  empty file never removes anything.
+- It prints numbers, checksums and room ids, never names or accounts.
+
+For the last run, stop the old server first. A room that somebody changes there afterwards doesn't arrive.
+
+## What surprises people
+
+- **Frames sent while a room changes its copy are lost.** That happens when a copy stops or breaks. Stream never stores frames, so nobody can get
+  them later.
+- **Stopping can take ten minutes.** A copy that stops gives away its quiet rooms at once. Rooms with a running stream stay until the stream ends,
+  at most `STREAM_DRAIN_SECONDS` (600). So `stop_seconds` is 630.
+- **After a crash, rooms are away for about eight seconds.** Only then may another copy take them. With QUIC, people may notice the broken
+  connection only after 30 seconds.
+- **When Postgres is away, live rooms stand still.** A copy that can't prove that a room is its own sends nothing. This way a room never has two homes.
+- **Clients have to come back by themselves.** The website and `silicon-stream listen` do. The Rust package tells your program that the
+  connection is gone, and your program joins again.
+- `/healthz` says that the program runs. `/readyz` says that it can work: Postgres answers, the tables are there, and it is not stopping.
+- Every address of a neighbour has to start with `https://`. Plain `http://` works only on the same computer, also in tests.

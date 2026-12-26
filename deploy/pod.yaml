@@ -1,0 +1,59 @@
+# What Stream needs from the infrastructure to run in pods. Settings are explained in .env.example,
+# everything else in deploy/pods/README.md.
+name: stream
+group: core
+host: backend.stream.teamofsilicons.com   # HTTP and WebSocket
+serve: ["/server", "serve"]
+migrate: ["/server", "migrate"]
+port: 8080
+needs:
+  postgres: true
+  files: []
+  valkey: false
+  # QUIC. It has its own name outside, quic.stream.teamofsilicons.com, where UDP port 443 leads to 8781 in the
+  # pod, through a second load balancer that passes packets on and changes nothing.
+  # QUIC's encryption ends in the pod. So the certificate for that name and its key have to be in the pod, as two
+  # read-only files. STREAM_TLS_CERT and STREAM_TLS_KEY say where they are. When they change, the server reads
+  # them again within a minute.
+  udp: [8781]
+env:
+  STREAM_PUBLIC_QUIC_HOST: The name clients use for QUIC, quic.stream.teamofsilicons.com
+  STREAM_PUBLIC_QUIC_PORT: The UDP port clients use for QUIC, 443
+  STREAM_TLS_CERT: Where the certificate for the QUIC name is, a read-only file (PEM, the whole chain)
+  STREAM_TLS_KEY: Where the key of that certificate is, a read-only file (PEM)
+  SILICON_TING_BACKEND_URL: Where Ting answers. Without it nobody can send invitations
+  SILICON_ACCOUNTS_BACKEND_URL: Where Accounts answers
+  SILICON_ORGANIZATIONS_BACKEND_URL: Where Organizations answers
+  SILICON_CONTACTS_BACKEND_URL: Where Contacts answers
+  SILICON_STREAM_URL: Our website, where links in invitations lead
+  STREAM_DRAIN_SECONDS: How long a stopping copy waits for running streams, 600
+  STREAM_MAX_CONNECTIONS: Most live connections of one copy. It protects the copy's memory
+  RUST_LOG: How much the server logs
+# DATABASE_URL: Postgres, with user and password. ACCOUNTS_APP_SECRET: Stream's own secret at Accounts.
+# STREAM_COPY_SECRET: at least 32 random characters, the same for all copies. With it a copy proves to another
+# one that it is a copy. Two values with a comma between them are fine while it is being changed.
+secrets: [DATABASE_URL, ACCOUNTS_APP_SECRET, STREAM_COPY_SECRET]
+# The server can start without these. It knows our own addresses.
+optional:
+  - SILICON_ACCOUNTS_BACKEND_URL
+  - SILICON_ORGANIZATIONS_BACKEND_URL
+  - SILICON_CONTACTS_BACKEND_URL
+  - SILICON_STREAM_URL
+  - STREAM_DRAIN_SECONDS
+  - STREAM_MAX_CONNECTIONS
+  - RUST_LOG
+calls: [accounts, organizations, contacts, ting]
+size: { cpu: 100m, memory: 128Mi, memory_limit: 512Mi }
+# Two at least, so that a room finds another copy at once when one stops.
+scale: { min: 2, max: 6, cpu_percent: 70 }
+max_request_mb: 2
+max_request_seconds: 30
+# WebSocket and QUIC. Copies pass live connections on to each other, so they must reach each other on TCP 8080
+# and UDP 8781.
+live_connections: true
+# A copy that stops waits up to 600 seconds for running streams (STREAM_DRAIN_SECONDS), and then needs a moment
+# to say goodbye to everybody.
+stop_seconds: 630
+jobs: []
+# One file with the settings of all rooms. `/server move-data --from <file>` copies it into Postgres.
+data_today: files
