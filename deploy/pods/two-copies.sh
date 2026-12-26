@@ -1,7 +1,8 @@
 #!/bin/bash
-# Tests two copies of the finished image against each other. It needs Docker and nothing else.
+# Tests the finished image: one copy of it, or two against each other. It needs Docker and nothing else.
 #
-#   two-copies.sh              every part
+#   two-copies.sh              two copies, every part
+#   two-copies.sh --copies 1   one copy, as Stream runs now: every part that needs no second one
 #   two-copies.sh --list       the parts, and what each one checks
 #   two-copies.sh ws stop      only these parts
 #   two-copies.sh --quic off   with STREAM_QUIC=off: every part that needs no QUIC
@@ -22,9 +23,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 postgres=postgres:18-alpine
 
-parts() { cut -d" " -f1 "$here/two_copies/parts.txt"; }
-
-needs_quic() { case $1 in quic | *-quic | listen) return 0 ;; *) return 1 ;; esac; }
+# The parts for so many copies, with QUIC on or off.
+parts() {
+  awk -v copies="$1" -v quic="$2" '!/^#/ && index($2, copies) && (quic == "on" || $3 != "QUIC") { print $1 }' \
+    "$here/two_copies/parts.txt"
+}
 
 # ---- one part: `two-copies.sh --one <run> <on|off>:<part>`, started by the script itself ----------------------------
 
@@ -84,7 +87,7 @@ one() {
   # Open for reading and writing, so that nobody waits for the other end.
   mkfifo "$STREAM_TEST_DIR/$quic-$part" && exec 3<>"$STREAM_TEST_DIR/$quic-$part" || exit 1
   docker run -i --name "$world" "${labels[@]}" --network none --add-host quic.stream.test:127.0.0.1 \
-    -e "STREAM_QUIC=$quic" -v "$world-shared:/shared" "$run:test" "$part" <"$STREAM_TEST_DIR/$quic-$part" 2>&1 |
+    -e "STREAM_QUIC=$quic" -e STREAM_TEST_COPIES -v "$world-shared:/shared" "$run:test" "$part" <"$STREAM_TEST_DIR/$quic-$part" 2>&1 |
     while IFS= read -r line; do
       case $line in
         "@ "*)
@@ -113,36 +116,33 @@ fi
 
 # ---- the whole run -----------------------------------------------------------------------------------------
 
-if [ "${1:-}" = --list ]; then
-  cat "$here/two_copies/parts.txt"
-  exit
-fi
-
 modes=on
-if [ "${1:-}" = --quic ]; then
-  case ${2:-} in
-    on | off) modes=$2 ;;
-    both) modes="on off" ;;
-    *) echo "--quic on, off or both" >&2; exit 2 ;;
+export STREAM_TEST_COPIES=2
+while [ $# -gt 0 ]; do
+  case "$1 ${2:-}" in
+    "--list "*) cat "$here/two_copies/parts.txt"; exit ;;
+    "--copies 1" | "--copies 2") STREAM_TEST_COPIES=$2 ;;
+    "--quic on" | "--quic off") modes=$2 ;;
+    "--quic both") modes="on off" ;;
+    --*) echo "--list, --copies 1, --copies 2, --quic on, --quic off or --quic both" >&2; exit 2 ;;
+    *) break ;;
   esac
   shift 2
-fi
+done
 for name in "$@"; do
-  grep -qxe "$name" <(parts) || { echo "no such part: $name. Try --list" >&2; exit 2; }
+  # Leaving out what somebody asked for by name would look like a passed test.
+  for mode in $modes; do
+    grep -qxe "$name" <(parts "$STREAM_TEST_COPIES" "$mode") ||
+      { echo "no such part with $STREAM_TEST_COPIES copies and QUIC $mode: $name. Try --list" >&2; exit 2; }
+  done
 done
 wanted=()
 for mode in $modes; do
   while IFS= read -r name; do
     [ $# = 0 ] || grep -qxe "$name" <(printf '%s\n' "$@") || continue
-    if [ "$mode" = off ] && needs_quic "$name"; then
-      # Leaving out what somebody asked for by name would look like a passed test.
-      [ $# = 0 ] || echo "left out with --quic off, it needs QUIC: $name" >&2
-      continue
-    fi
     wanted+=("$mode:$name")
-  done < <(parts)
+  done < <(parts "$STREAM_TEST_COPIES" "$mode")
 done
-[ ${#wanted[@]} -gt 0 ] || { echo "nothing to test" >&2; exit 2; }
 docker version >/dev/null || { echo "Docker does not answer" >&2; exit 1; }
 
 run=stream-two-copies-$$-$RANDOM
@@ -195,5 +195,5 @@ wait $!
 echo
 sort "$STREAM_TEST_DIR/results"
 passed=$(grep -c '^passed ' "$STREAM_TEST_DIR/results")
-echo "$passed of ${#wanted[@]} parts passed"
+echo "$passed of ${#wanted[@]} parts passed, with $STREAM_TEST_COPIES copies"
 [ "$passed" = "${#wanted[@]}" ]

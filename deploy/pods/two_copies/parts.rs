@@ -61,6 +61,7 @@ fn settings(mut room: Value) -> Value {
 
 pub async fn saved() {
     let world = new_world(&[("STREAM_MAX_ROOMS_PER_OWNER", "40")]).await;
+    let copies = world.pair();
     tokio::time::sleep(Duration::from_secs(5)).await;
     println!(
         "measured: memory of an idle copy: {}",
@@ -69,7 +70,7 @@ pub async fn saved() {
 
     // The same token at both copies, one after the other.
     let token = world.neighbours.token(&ALICE);
-    for door in COPIES {
+    for door in world.doors() {
         let me = world
             .call(door, Method::GET, "/v1/me", Some(&token), None)
             .await;
@@ -79,9 +80,9 @@ pub async fn saved() {
     let mut kept = Vec::new();
     for i in 0..30 {
         let (one, two) = if i % 2 == 0 {
-            (COPIES[0], COPIES[1])
+            (copies[0], copies[1])
         } else {
-            (COPIES[1], COPIES[0])
+            (copies[1], copies[0])
         };
         let body =
             json!({"name": format!("room {i}"), "join": {"mode": "only", "accounts": [BOB.id]}});
@@ -122,7 +123,7 @@ pub async fn saved() {
             kept.push((path, settings(changed)));
         }
     }
-    for door in COPIES {
+    for door in world.doors() {
         let list = world
             .ask_as(&ALICE, door, Method::GET, "/v1/rooms", None, 200)
             .await;
@@ -134,7 +135,7 @@ pub async fn saved() {
     }
 
     // The limit of rooms holds for both copies together, also at the same moment.
-    let tries = (0..60).map(|i| world.try_room(&BOB, COPIES[i % 2]));
+    let tries = (0..60).map(|i| world.try_room(&BOB, copies[i % 2]));
     let answers = futures::future::join_all(tries).await;
     let made = answers.iter().filter(|s| **s == 201).count();
     let refused = answers.iter().filter(|s| **s == 409).count();
@@ -145,10 +146,10 @@ pub async fn saved() {
     );
 
     // Both stop, and two new ones start. Nothing was kept but Postgres.
-    for n in [1, 2] {
+    for n in world.all() {
         world.terminate(n).await;
     }
-    for n in [1, 2] {
+    for n in world.all() {
         let (time, code) = world.ended(n, SOON).await;
         assert_eq!(
             code,
@@ -158,14 +159,14 @@ pub async fn saved() {
         );
         measured(&format!("copy {n} with nothing to do stops in"), time);
     }
-    logs_are_clean(world, &[1, 2]).await;
-    for n in [1, 2] {
+    logs_are_clean(world, &world.all()).await;
+    for n in world.all() {
         world.remove(n).await;
     }
-    tokio::join!(world.start_copy(1, &[]), world.start_copy(2, &[]));
+    world.start_all(&[]).await;
     for (i, (path, before)) in kept.iter().enumerate() {
         let after = world
-            .ask_as(&ALICE, COPIES[i % 2], Method::GET, path, None, 200)
+            .ask_as(&ALICE, copies[i % 2], Method::GET, path, None, 200)
             .await;
         assert_eq!(&settings(after), before, "a room after the restart");
     }
@@ -188,6 +189,7 @@ impl World {
 
 pub async fn move_data() {
     let world = World::empty().await;
+    let copies = world.pair();
     let many: Vec<Value> = (0..1000_u128)
         .map(|n| json!({"uuid": Uuid::from_u128(0x4000_8000_0000_0000_0000 + n), "kind": "carbon"}))
         .collect();
@@ -233,8 +235,8 @@ pub async fn move_data() {
         "it prints names or accounts:\n{out}"
     );
 
-    tokio::join!(world.start_copy(1, &[]), world.start_copy(2, &[]));
-    for door in COPIES {
+    world.start_all(&[]).await;
+    for door in world.doors() {
         for old in &rooms {
             let path = format!("/v1/rooms/{}", id_of(old));
             let now = world
@@ -272,7 +274,7 @@ pub async fn move_data() {
     assert!(out.contains("1 new, 1 updated, 29 already here"), "{out}");
     let path = format!("/v1/rooms/{}", id(6));
     let now = world
-        .ask_as(&BOB, COPIES[1], Method::GET, &path, None, 200)
+        .ask_as(&BOB, copies[1], Method::GET, &path, None, 200)
         .await;
     assert_eq!(now["name"], "changed there");
 
@@ -281,7 +283,7 @@ pub async fn move_data() {
     world
         .ask_as(
             &ALICE,
-            COPIES[0],
+            copies[0],
             Method::PATCH,
             &path,
             Some(json!({"name": "changed here"})),
@@ -290,7 +292,7 @@ pub async fn move_data() {
         .await;
     let path = format!("/v1/rooms/{}", id(8));
     world
-        .ask_as(&ALICE, COPIES[0], Method::DELETE, &path, None, 204)
+        .ask_as(&ALICE, copies[0], Method::DELETE, &path, None, 204)
         .await;
     let (code, out) = world.run(&move_data).await;
     assert_ne!(code, 0, "{out}");
@@ -300,7 +302,7 @@ pub async fn move_data() {
     );
     let path = format!("/v1/rooms/{}", id(7));
     let now = world
-        .ask_as(&BOB, COPIES[1], Method::GET, &path, None, 200)
+        .ask_as(&BOB, copies[1], Method::GET, &path, None, 200)
         .await;
     assert_eq!(now["name"], "changed here");
 }
@@ -316,16 +318,16 @@ fn payload(tag: &str, i: usize, size: usize) -> Bytes {
 pub async fn everybody_gets_everything(ways: &[Way]) {
     let world = new_world(&[]).await;
     let mut frames = 0;
-    for home in COPIES {
+    for home in world.doors() {
         let room = world.open_room(&ALICE, home).await;
         // The first one decides where the room's home is.
         let mut viewers = vec![Person::join(world, &ALICE, room, ways[0], home).await];
-        for door in COPIES {
+        for door in world.doors() {
             for way in ways {
                 viewers.push(Person::join(world, &BOB, room, *way, door).await);
             }
         }
-        for door in COPIES {
+        for door in world.doors() {
             for way in ways {
                 for mode in [Mode::Reliable, Mode::Lossy] {
                     // One datagram, almost too much for one, a little too much, and many.
@@ -396,7 +398,7 @@ pub async fn everybody_gets_everything(ways: &[Way]) {
         thrown_out(world, room, home, viewers).await;
     }
     println!("{frames} frames arrived where they should, none twice");
-    logs_are_clean(world, &[1, 2]).await;
+    logs_are_clean(world, &world.all()).await;
 }
 
 /// Waits until exactly so many people listen in the room: the senders have gone.
@@ -406,7 +408,7 @@ async fn listeners(world: &World, room: Uuid, expected: usize) {
         let now = world
             .ask_as(
                 &ALICE,
-                COPIES[1],
+                world.pair()[1],
                 Method::GET,
                 &format!("/v1/rooms/{room}"),
                 None,
@@ -428,11 +430,8 @@ async fn listeners(world: &World, room: Uuid, expected: usize) {
 
 /// Somebody who loses access through one copy is out at both, and so is everybody when the room goes.
 async fn thrown_out(world: &World, room: Uuid, home: Door, mut viewers: Vec<Person>) {
-    let other = if home == COPIES[0] {
-        COPIES[1]
-    } else {
-        COPIES[0]
-    };
+    let [first, last] = world.pair();
+    let other = if home == first { last } else { first };
     let path = format!("/v1/rooms/{room}");
     let rule = json!({"join": {"mode": "only", "accounts": [CAROL.id]}});
     world
@@ -449,7 +448,7 @@ async fn thrown_out(world: &World, room: Uuid, home: Door, mut viewers: Vec<Pers
             "out only {late:?} after the answer"
         );
     }
-    for door in COPIES {
+    for door in world.doors() {
         let again = Person::try_join(world, &BOB, room, Way::Ws, door).await;
         assert!(
             again.is_err_and(|e| e.contains("not_found")),
@@ -1069,10 +1068,121 @@ impl Person {
     }
 }
 
+// ---- one copy ----------------------------------------------------------------------------
+
+/// A room as its owner sees it, without what changes by itself.
+async fn seen_by_alice(world: &World, room: Uuid) -> Value {
+    let path = format!("/v1/rooms/{room}");
+    let door = world.pair()[0];
+    settings(
+        world
+            .ask_as(&ALICE, door, Method::GET, &path, None, 200)
+            .await,
+    )
+}
+
+/// The only copy stops in the middle of work, and then another one breaks. Each time a new one
+/// starts with nothing but Postgres.
+pub async fn restart(way: Way) {
+    const LIMIT: Duration = Duration::from_secs(30);
+    let world = new_world(&[]).await;
+    let door = world.pair()[0];
+    let room = world.open_room(&ALICE, door).await;
+    let mut rooms = vec![room];
+    for i in 0..20 {
+        let body = json!({"name": format!("made up {i} 🦀"), "join": {"mode": "only", "accounts": [BOB.id]}});
+        let made = world
+            .ask_as(&ALICE, door, Method::POST, "/v1/rooms", Some(body), 201)
+            .await;
+        rooms.push(id_of(&made));
+    }
+    let mut viewer = Person::join(world, &BOB, room, way, door).await;
+    let mut sender = Person::join(world, &ALICE, room, way, door).await;
+
+    for how in ["SIGTERM", "kill -9"] {
+        let track = sender.open("before", Mode::Reliable).await;
+        let sending = Sending::start(track, "before");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        // Made in the last moment. Whatever got an answer is saved.
+        rooms.push(world.open_room(&ALICE, door).await);
+        let mut before = Vec::new();
+        for room in &rooms {
+            before.push(seen_by_alice(world, *room).await);
+        }
+
+        let stopped = Instant::now();
+        if how == "SIGTERM" {
+            world.terminate(1).await;
+            let (told, why) = viewer.end(SOON).await;
+            assert_eq!(why, "server_shutdown", "how a session ends");
+            measured(&format!("{how}: people were told after"), told - stopped);
+            // Nobody else could take the room, so it must not wait for the open track.
+            let (time, code) = world.ended(1, SOON).await;
+            let logs = world.logs(1).await;
+            assert_eq!(code, 0, "the copy ended with an error:\n{logs}");
+            measured(&format!("{how}: the copy ended after"), time);
+        } else {
+            world.kill(1).await;
+            world.ended(1, SOON).await;
+        }
+        let (sent, _) = sending.end().await;
+        logs_are_clean(world, &[1]).await;
+
+        world.remove(1).await;
+        let starting = Instant::now();
+        world.start_copy(1, &[]).await;
+        measured(
+            &format!("{how}: the new copy was ready after"),
+            starting.elapsed(),
+        );
+        let mut back = Person::join_again(world, &BOB, room, way, Door::Front, LIMIT).await;
+        sender = Person::join_again(world, &ALICE, room, way, Door::Front, LIMIT).await;
+        let track = sender.open("after", Mode::Reliable).await;
+        track.send("it goes on").await.expect("sending");
+        assert_eq!(back.frame(track.id, WAIT).await.1, "it goes on");
+        let away = stopped.elapsed();
+        track.close().await;
+        measured(&format!("{how}: away, until frames arrive again"), away);
+        assert!(away < LIMIT, "away for more than {LIMIT:?}");
+
+        for (room, before) in rooms.iter().zip(&before) {
+            let after = seen_by_alice(world, *room).await;
+            assert_eq!(&after, before, "a room after {how}");
+        }
+        let list = world
+            .ask_as(&ALICE, door, Method::GET, "/v1/rooms", None, 200)
+            .await;
+        assert_eq!(list["rooms"].as_array().map(Vec::len), Some(rooms.len()));
+
+        if how != "SIGTERM" {
+            // With QUIC nobody tells them. They notice that the other side stays silent.
+            let (noticed, why) = viewer.end(Duration::from_secs(45)).await;
+            measured(
+                &format!("{how}: an open connection noticed it ({why}) after"),
+                noticed.saturating_duration_since(stopped),
+            );
+        }
+        let seen = viewer.all_so_far();
+        let got = numbers(&seen, "before");
+        println!(
+            "{how}: {} of {sent} frames of the open track came",
+            got.len()
+        );
+        assert!(
+            got.windows(2).all(|w| w[0].1 + 1 == w[1].1),
+            "frames are missing in the middle"
+        );
+        viewer = back;
+    }
+    println!("{} rooms, all there after both restarts", rooms.len());
+    slow_request(world, 1).await;
+}
+
 // ---- the command line client -------------------------------------------------------------
 
 pub async fn listen() {
-    // Somebody sends over HTTP all the time, so the room always counts as a running stream.
+    // Somebody sends over HTTP all the time, so the room always counts as a running stream. With
+    // one copy the server is away for a moment, and so are some of these frames.
     const DRAIN: [(&str, &str); 1] = [("STREAM_DRAIN_SECONDS", "3")];
     let world = new_world(&DRAIN).await;
     let room = world.open_room(&ALICE, Door::Front).await;
@@ -1142,23 +1252,47 @@ pub async fn listen() {
     let sending = tokio::spawn(async move {
         let mut n = 0;
         while !stop.load(Ordering::SeqCst) {
-            world
-                .send_http(
-                    &ALICE,
-                    Door::Front,
-                    room,
-                    "count",
-                    "reliable",
-                    n.to_string().into_bytes(),
-                )
+            let frame = n.to_string().into_bytes();
+            let sent = world
+                .try_send_http(&ALICE, Door::Front, room, "count", "reliable", frame)
                 .await;
+            if let Err(e) = sent {
+                assert_eq!(world.all().len(), 1, "sending over HTTP: {e}");
+            }
             n += 1;
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         n
     });
-    // An update: each old copy goes when a new one is ready.
-    for (old, new) in [(1, 3), (2, 4)] {
+    if world.all().len() == 1 {
+        // An update: the old copy goes, then the new one starts. And the same after a crash.
+        for crash in [false, true] {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let joins = joined.load(Ordering::SeqCst);
+            let stopped = Instant::now();
+            if crash {
+                world.kill(1).await;
+            } else {
+                world.terminate(1).await;
+            }
+            world.ended(1, SOON).await;
+            world.remove(1).await;
+            world.start_copy(1, &DRAIN).await;
+            wait_until("the client has joined again", || {
+                joined.load(Ordering::SeqCst) > joins
+            })
+            .await;
+            let what = if crash { "a crash" } else { "an update" };
+            measured(&format!("back by itself after {what}"), stopped.elapsed());
+        }
+    }
+    // An update with two copies: each old one goes when a new one is ready.
+    let new_ones: &[(u8, u8)] = if world.all().len() == 1 {
+        &[]
+    } else {
+        &[(1, 3), (2, 4)]
+    };
+    for &(old, new) in new_ones {
         tokio::time::sleep(Duration::from_secs(1)).await;
         world.start_copy(new, &DRAIN).await;
         world.front.only(&[new, if old == 1 { 2 } else { 3 }]);
@@ -1205,8 +1339,8 @@ async fn wait_until(what: &str, is: impl Fn() -> bool) {
     let started = Instant::now();
     while !is() {
         assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "not after 30 s: {what}"
+            started.elapsed() < Duration::from_secs(60),
+            "not after 60 s: {what}"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -1220,15 +1354,20 @@ const COPY_HEADER: &str = "silicon-stream-copy";
 
 pub async fn inner() {
     let world = new_world(&[]).await;
-    let room = world.open_room(&ALICE, COPIES[0]).await;
-    let _home = Person::join(world, &ALICE, room, Way::Ws, COPIES[0]).await;
-    let ids: Vec<String> = world
+    let copies = world.pair();
+    let room = world.open_room(&ALICE, copies[0]).await;
+    let _home = Person::join(world, &ALICE, room, Way::Ws, copies[0]).await;
+    let mut ids: Vec<String> = world
         .sql("SELECT id FROM copies ORDER BY http_addr")
         .await
         .lines()
         .map(str::to_owned)
         .collect();
-    assert_eq!(ids.len(), 2, "copies in Postgres");
+    assert_eq!(ids.len(), world.all().len(), "copies in Postgres");
+    if ids.len() == 1 {
+        // Another copy that does not exist.
+        ids.push(Uuid::new_v4().to_string());
+    }
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let guessed = "0".repeat(64);
     let headers = [
@@ -1241,7 +1380,7 @@ pub async fn inner() {
     ];
     let token = world.neighbours.token(&ALICE);
     let path = format!("/v1/rooms/{room}");
-    for door in COPIES {
+    for door in world.doors() {
         for header in &headers {
             for token in [Some(&token), None] {
                 for (method, path) in [
@@ -1279,14 +1418,14 @@ pub async fn inner() {
     }
 
     if world.quic() {
-        inner_quic(&ids).await;
+        inner_quic(world, &ids).await;
     }
     assert_eq!(world.ready(1).await, Some(200));
-    logs_are_clean(world, &[1, 2]).await;
+    logs_are_clean(world, &world.all()).await;
 }
 
 /// The same with the QUIC protocol that copies speak to each other.
-async fn inner_quic(ids: &[String]) {
+async fn inner_quic(world: &World, ids: &[String]) {
     let mut transport = quinn::TransportConfig::default();
     transport.max_idle_timeout(Some(quinn::VarInt::from_u32(20_000).into()));
     let endpoint = quic_endpoint(anybody(), COPY_ALPN, transport);
@@ -1305,7 +1444,7 @@ async fn inner_quic(ids: &[String]) {
         ("a person's hello", br#"{"t":"hello"}"#),
     ];
     let mut handshakes = 0;
-    for door in COPIES {
+    for door in world.doors() {
         for (what, proof) in proofs {
             let Ok(connection) = endpoint
                 .connect(door.quic(), "silicon-stream")

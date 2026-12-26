@@ -25,7 +25,8 @@ use std::process::ExitCode;
 
 use person::Way::{Quic, Ws};
 
-/// The parts: name and what it checks. `two-copies.sh` reads this file too.
+/// The parts: name, with how many copies it runs, whether it needs QUIC, and what it checks.
+/// `two-copies.sh` reads this file too.
 const PARTS: &str = include_str!("two_copies/parts.txt");
 
 fn main() -> ExitCode {
@@ -36,7 +37,7 @@ fn main() -> ExitCode {
     }
     if !PARTS
         .lines()
-        .any(|line| line.split(' ').next() == Some(&wanted))
+        .any(|line| !line.starts_with('#') && line.split(' ').next() == Some(&wanted))
     {
         eprintln!("no such part: {wanted:?}. Try --list");
         return ExitCode::from(2);
@@ -52,6 +53,8 @@ fn main() -> ExitCode {
             "api" => api::every_call().await,
             "ws" => parts::everybody_gets_everything(&[Ws]).await,
             "quic" => parts::everybody_gets_everything(&[Ws, Quic]).await,
+            "restart" => parts::restart(Ws).await,
+            "restart-quic" => parts::restart(Quic).await,
             "race" => parts::race(&[Ws]).await,
             "race-quic" => parts::race(&[Quic, Ws]).await,
             "stop" => parts::stop(Ws).await,

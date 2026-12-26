@@ -90,6 +90,8 @@ pub struct World {
     pub front: Front,
     pub http: reqwest::Client,
     script: tokio::sync::Mutex<tokio::io::Lines<BufReader<Stdin>>>,
+    /// How many copies this run is about: one or two.
+    copies: u8,
     /// Nothing when the copies run with `STREAM_QUIC=off`.
     certificate: Option<String>,
 }
@@ -104,6 +106,11 @@ impl World {
             other => panic!("STREAM_QUIC has to be on or off, not {other:?}"),
         };
         let certificate = quic.then(make_certificate);
+        let copies = match std::env::var("STREAM_TEST_COPIES").as_deref() {
+            Ok("1") => 1,
+            Ok("2") => 2,
+            other => panic!("STREAM_TEST_COPIES has to be 1 or 2, not {other:?}"),
+        };
         let world = Self {
             neighbours: Neighbours::start().await,
             front: Front::start(quic).await,
@@ -114,23 +121,43 @@ impl World {
                 .build()
                 .expect("an HTTP client"),
             script: tokio::sync::Mutex::new(BufReader::new(tokio::io::stdin()).lines()),
+            copies,
             certificate,
         };
         world.ask("postgres").await;
         world
     }
 
-    /// The same with two running copies.
+    /// The same with running copies: one or two, as two-copies.sh says.
     pub async fn start(settings: &[(&str, &str)]) -> Self {
         let world = Self::empty().await;
         let (code, out) = world.run("migrate").await;
         assert_eq!(code, 0, "migrate failed:\n{out}");
-        tokio::join!(world.start_copy(1, settings), world.start_copy(2, settings));
-        world.front.only(&[1, 2]);
+        world.start_all(settings).await;
+        world.front.only(&world.all());
         // This program and the copies share one network, so it sees their ports too.
         let udp = udp_ports();
         assert_eq!(!udp.is_empty(), world.quic(), "open UDP ports: {udp:?}");
         world
+    }
+
+    pub async fn start_all(&self, settings: &[(&str, &str)]) {
+        let all = self.all();
+        futures::future::join_all(all.iter().map(|n| self.start_copy(*n, settings))).await;
+    }
+
+    /// The numbers of the copies the run starts with.
+    pub fn all(&self) -> Vec<u8> {
+        (1..=self.copies).collect()
+    }
+
+    pub fn doors(&self) -> Vec<Door> {
+        self.all().into_iter().map(Door::Copy).collect()
+    }
+
+    /// The first copy and the last one. With one copy both are the same.
+    pub fn pair(&self) -> [Door; 2] {
+        [Door::Copy(1), Door::Copy(self.copies)]
     }
 
     /// Whether the copies speak QUIC.
@@ -362,6 +389,21 @@ impl World {
         mode: &str,
         payload: Vec<u8>,
     ) -> u64 {
+        let sent = self.try_send_http(user, door, room, track, mode, payload);
+        sent.await
+            .unwrap_or_else(|e| panic!("sending over HTTP at {door:?}: {e}"))
+    }
+
+    /// The same when the server may be away: what went wrong, or how many people it was for.
+    pub async fn try_send_http(
+        &self,
+        user: &User,
+        door: Door,
+        room: Uuid,
+        track: &str,
+        mode: &str,
+        payload: Vec<u8>,
+    ) -> Result<u64, String> {
         let url = format!(
             "{}/v1/rooms/{room}/send?track={track}&mode={mode}",
             door.http()
@@ -371,15 +413,14 @@ impl World {
             .post(url)
             .bearer_auth(self.neighbours.token(user))
             .body(payload);
-        let response = request
-            .send()
-            .await
-            .unwrap_or_else(|e| panic!("sending over HTTP at {door:?}: {e:?}"));
+        let response = request.send().await.map_err(|e| format!("{e:?}"))?;
         let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-        assert_eq!(status, 202, "sending over HTTP at {door:?}: {text}");
+        let text = response.text().await.map_err(|e| format!("{e:?}"))?;
+        if status != 202 {
+            return Err(format!("{status} {text}"));
+        }
         let receipt: Value = serde_json::from_str(&text).expect("JSON");
-        receipt["delivered_to"].as_u64().expect("a number")
+        Ok(receipt["delivered_to"].as_u64().expect("a number"))
     }
 
     /// The Rust package, as a program of `user` uses it.

@@ -533,10 +533,11 @@ pub async fn every_call() {
             calls += 1;
             let method = method.to_uppercase();
             let public = call["security"].as_array().is_some_and(Vec::is_empty);
-            for (door, other) in [
-                (Door::Copy(1), Door::Copy(2)),
-                (Door::Copy(2), Door::Copy(1)),
-            ] {
+            for (door, other) in world
+                .doors()
+                .into_iter()
+                .zip(world.doors().into_iter().rev())
+            {
                 // Made at one copy, used at the other one.
                 let things = things(&world, other).await;
                 let mut all = cases(&method, path, &things);
@@ -640,7 +641,7 @@ async fn sockets(world: &World, problems: &mut Vec<String>) {
     } else {
         &[Way::Ws]
     };
-    for door in [Door::Copy(1), Door::Copy(2)] {
+    for door in world.doors() {
         // Clients learn here whether there is QUIC, and where.
         let meta = request(world, door, "GET", "/v1/meta", None, &Body::None).await;
         let quic = &meta.json()["quic"];

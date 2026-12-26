@@ -2,15 +2,17 @@
 
 Last updated: 2026-12-26
 
-A **pod** is one running copy of the server in its own small box. Stream runs as one to six copies, and as two during every
-update. Any copy can stop at any moment.
+A **pod** is one running copy of the server in its own small box. **For now Stream runs as one copy.** At an update the old copy stops, then the new
+one starts. After a crash a new one starts too. Live connections end for about half a minute then, and clients come back by themselves. No room is lost.
+
+The server is built to run as several copies at once, but that is not switched on yet: see [Two copies](#two-copies).
 
 | File | What it is |
 |---|---|
 | `Dockerfile` (top folder) | Builds the image: one program for ARM Linux, about nothing else |
 | `deploy/pod.yaml` | What Stream needs from the infrastructure |
 | `.env.example` | Every setting |
-| `two-copies.sh` | Tests two copies of the finished image |
+| `two-copies.sh` | Tests one copy or two copies of the finished image |
 | `two_copies.rs`, `two_copies/`, `test.Dockerfile` | The test's own program, its list of parts and its image |
 | `check-settings.py` | Checks that `.env.example` has every setting |
 
@@ -31,24 +33,36 @@ The commands of the image are `/server serve`, `/server migrate` (once before ea
 - **Between copies:** TCP 8080 and UDP 8781. Copies must be able to reach each other on both.
 
 QUIC's encryption ends in the pod. That is why the pod needs the certificate for `quic.stream.teamofsilicons.com` and its key, as two read-only
-files. `STREAM_TLS_CERT` and `STREAM_TLS_KEY` say where they are. The server reads them again within a minute when they change.
+files, `/certificate/tls.crt` and `/certificate/tls.key`. `STREAM_TLS_CERT` and `STREAM_TLS_KEY` say where they are. The server reads them again
+within a minute when they change.
 
 QUIC costs a second load balancer, so it has a switch. With `STREAM_QUIC=off` the server opens no UDP port and needs no certificate and no name for
 QUIC. The website works as before, over WebSocket. `silicon-stream listen` and `silicon-stream send` speak only QUIC, so they don't work then.
 
-## Run two copies on your computer
+## Two copies
+
+What is missing before Stream may run as two copies:
+
+1. `bash deploy/pods/two-copies.sh` passes, every part of it. It checks that everybody gets every frame whichever copy they are on, and that a room never
+   has two homes, also when a copy stops, breaks or sleeps.
+2. In `deploy/pod.yaml`: remove `update: stop_first`, set `max` in `scale` to more than 1, and `stop_seconds` to 630.
+
+A stopping copy waits for running streams only while another copy is there that can take the room. A copy that is alone stops at once: waiting would
+only make everybody's break longer.
+
+## Run the test on your computer
 
 You need Docker and nothing else:
 
 ```sh
-bash deploy/pods/two-copies.sh            # everything
-bash deploy/pods/two-copies.sh --list     # the names of the parts
-bash deploy/pods/two-copies.sh ws stop    # only these parts
-bash deploy/pods/two-copies.sh --quic off # with QUIC switched off, every part that needs no QUIC
-bash deploy/pods/two-copies.sh --quic both
+bash deploy/pods/two-copies.sh --copies 1  # one copy, as it runs now
+bash deploy/pods/two-copies.sh             # two copies
+bash deploy/pods/two-copies.sh --list      # the names of the parts
+bash deploy/pods/two-copies.sh ws stop     # only these parts
+bash deploy/pods/two-copies.sh --copies 1 --quic both  # with QUIC and with QUIC switched off
 ```
 
-The script builds the image, starts Postgres 18 and two copies with a read-only disk for every part, and checks what `two-copies.sh --list` says. It
+The script builds the image, starts Postgres 18 and the copies with a read-only disk for every part, and checks what `two-copies.sh --list` says. It
 opens no ports on your computer, its containers can't reach the internet, and it removes everything it started, also after a failure. All people,
 rooms and neighbours in it are made up.
 
@@ -81,10 +95,10 @@ For the last run, stop the old server first. A room that somebody changes there 
 
 - **Frames sent while a room changes its copy are lost.** That happens when a copy stops or breaks. Stream never stores frames, so nobody can get
   them later.
-- **Stopping can take ten minutes.** A copy that stops gives away its quiet rooms at once. Rooms with a running stream stay until the stream ends,
-  at most `STREAM_DRAIN_SECONDS` (600). So `stop_seconds` is 630.
-- **After a crash, rooms are away for about eight seconds.** Only then may another copy take them. With QUIC, people may notice the broken
-  connection only after 30 seconds.
+- **After a crash, rooms are away for at least eight seconds**, also when the new copy is there sooner: only then may it take them. With QUIC,
+  people may notice the broken connection only after 30 seconds.
+- **With two copies, stopping can take ten minutes.** A copy that stops gives away its quiet rooms at once. Rooms with a running stream stay until
+  the stream ends, at most `STREAM_DRAIN_SECONDS` (600).
 - **When Postgres is away, live rooms stand still.** A copy that can't prove that a room is its own sends nothing. This way a room never has two homes.
 - **Clients have to come back by themselves.** The website and `silicon-stream listen` do. The Rust package tells your program that the
   connection is gone, and your program joins again.

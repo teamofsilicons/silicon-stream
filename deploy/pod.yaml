@@ -13,20 +13,21 @@ needs:
   # QUIC. It has its own name outside, quic.stream.teamofsilicons.com, where UDP port 443 leads to 8781 in the
   # pod, through a second load balancer that passes packets on and changes nothing.
   # QUIC's encryption ends in the pod. So the certificate for that name and its key have to be in the pod, as two
-  # read-only files. STREAM_TLS_CERT and STREAM_TLS_KEY say where they are. When they change, the server reads
-  # them again within a minute.
+  # read-only files: /certificate/tls.crt and /certificate/tls.key. STREAM_TLS_CERT and STREAM_TLS_KEY say so.
+  # When they change, the server reads them again within a minute.
   udp: [8781]
+  certificate: quic.stream.teamofsilicons.com
 env:
   STREAM_PUBLIC_QUIC_HOST: The name clients use for QUIC, quic.stream.teamofsilicons.com
   STREAM_PUBLIC_QUIC_PORT: The UDP port clients use for QUIC, 443
-  STREAM_TLS_CERT: Where the certificate for the QUIC name is, a read-only file (PEM, the whole chain)
-  STREAM_TLS_KEY: Where the key of that certificate is, a read-only file (PEM)
+  STREAM_TLS_CERT: Where the certificate for the QUIC name is (PEM, the whole chain), /certificate/tls.crt
+  STREAM_TLS_KEY: Where the key of that certificate is (PEM), /certificate/tls.key
   SILICON_TING_BACKEND_URL: Where Ting answers. Without it nobody can send invitations
   SILICON_ACCOUNTS_BACKEND_URL: Where Accounts answers
   SILICON_ORGANIZATIONS_BACKEND_URL: Where Organizations answers
   SILICON_CONTACTS_BACKEND_URL: Where Contacts answers
   SILICON_STREAM_URL: Our website, where links in invitations lead
-  STREAM_DRAIN_SECONDS: How long a stopping copy waits for running streams, 600
+  STREAM_DRAIN_SECONDS: How long a stopping copy waits for running streams while another copy is there, 600
   STREAM_MAX_CONNECTIONS: Most live connections of one copy. It protects the copy's memory
   RUST_LOG: How much the server logs
 # DATABASE_URL: Postgres, with user and password. ACCOUNTS_APP_SECRET: Stream's own secret at Accounts.
@@ -44,17 +45,21 @@ optional:
   - RUST_LOG
 calls: [accounts, organizations, contacts, ting]
 size: { cpu: 100m, memory: 128Mi, memory_limit: 512Mi }
-# One copy is enough while little happens. During an update the new copy starts before the old one stops, so rooms
-# still have somewhere to go.
-scale: { min: 1, max: 6, cpu_percent: 70 }
+# One copy, never two, also not during an update: the old copy stops, then the new one starts. Live connections end
+# for that long, and clients come back by themselves. Rooms are in Postgres, so none is lost. Two copies at once need
+# the two copies test to pass first (deploy/pods/README.md). Until then max stays 1, so that no second copy ever
+# starts by itself.
+update: stop_first
+scale: { min: 1, max: 1 }
 max_request_mb: 2
 max_request_seconds: 30
-# WebSocket and QUIC. Copies pass live connections on to each other, so they must reach each other on TCP 8080
-# and UDP 8781.
+# WebSocket and QUIC.
 live_connections: true
-# A copy that stops waits up to 600 seconds for running streams (STREAM_DRAIN_SECONDS), and then needs a moment
-# to say goodbye to everybody.
-stop_seconds: 630
+# Copies pass live connections on to each other, so they have to reach each other on these ports.
+peers: { tcp: [8080], udp: [8781] }
+# A copy that is alone waits for no stream when it stops: nobody else could take the room, and everybody would only be
+# away for longer. With two copies this becomes 630: STREAM_DRAIN_SECONDS, and a moment to say goodbye.
+stop_seconds: 30
 jobs: []
 # One file with the settings of all rooms. `/server move-data --from <file>` copies it into Postgres.
 data_today: files
