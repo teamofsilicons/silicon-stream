@@ -1,12 +1,14 @@
-//! `listen` when its connection is lost: a stand-in for the server ends sessions the way a
-//! restarting copy does, and `listen` joins again by itself.
+//! `listen` and `send` when their connection is lost: a stand-in for the server ends sessions the
+//! way a restarting copy does, and both join again by themselves.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
 
 use std::collections::VecDeque;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,12 +20,13 @@ use quinn::rustls;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde_json::{Value, json};
 use silicon_stream::proto::{
-    ALPN, ClientMsg, ServerMsg, UniHeader, WS_PATH, Welcome, codes, read_control, write_control,
-    write_record,
+    ALPN, ClientMsg, ServerMsg, UniHeader, WS_PATH, Welcome, codes, read_control, read_record,
+    read_uni_header, write_control, write_record,
 };
 use silicon_stream::{KickReason, Uuid};
 
 const ROOM: &str = "0192f3a0-0000-7000-8000-000000000001";
+const SESSION: &str = "0192f3a1-0000-7000-8000-000000000b0b";
 
 /// What the stand-in does with the next connection.
 #[derive(Clone, Copy)]
@@ -38,12 +41,18 @@ enum Act {
     Refuse(KickReason),
     /// Lets it in, then kicks it out.
     Kick(KickReason),
+    /// Lets it in, takes so many frames, then stops as a restarting copy does.
+    TakeThenShutdown(usize),
+    /// Lets it in and takes frames until the client leaves.
+    TakeAll,
 }
 
 struct Relay {
     api: String,
     cert: PathBuf,
     hellos: Arc<AtomicUsize>,
+    /// The frames that were sent to it.
+    got: Arc<Mutex<Vec<String>>>,
     _dir: tempfile::TempDir,
 }
 
@@ -54,6 +63,8 @@ fn relay(acts: &[Act]) -> Relay {
     let acts = Arc::new(Mutex::new(VecDeque::from(acts.to_vec())));
     let hellos = Arc::new(AtomicUsize::new(0));
     let count = hellos.clone();
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let taken = got.clone();
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
     std::fs::write(&cert_file, cert.cert.pem()).unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -97,7 +108,7 @@ fn relay(acts: &[Act]) -> Relay {
                     }
                 };
                 count.fetch_add(1, Ordering::SeqCst);
-                tokio::spawn(play(conn, act));
+                tokio::spawn(play(conn, act, taken.clone()));
             }
         });
     });
@@ -105,11 +116,12 @@ fn relay(acts: &[Act]) -> Relay {
         api: rx.recv().unwrap(),
         cert: cert_file,
         hellos,
+        got,
         _dir: dir,
     }
 }
 
-async fn play(conn: quinn::Connection, act: Act) {
+async fn play(conn: quinn::Connection, act: Act, got: Arc<Mutex<Vec<String>>>) {
     let (mut out, mut recv) = conn.accept_bi().await.unwrap();
     let hello = read_control::<ClientMsg, _>(&mut recv).await.unwrap();
     assert!(matches!(hello, Some(ClientMsg::Hello { .. })));
@@ -129,12 +141,22 @@ async fn play(conn: quinn::Connection, act: Act) {
         frames.finish().unwrap();
         let _ = frames.stopped().await;
     }
+    match act {
+        Act::TakeThenShutdown(n) => take(&conn, &mut out, &mut recv, n, got).await,
+        Act::TakeAll => {
+            take(&conn, &mut out, &mut recv, usize::MAX, got).await;
+            conn.close(0u32.into(), b"left");
+            return;
+        }
+        _ => {}
+    }
     let (last, code, reason) = match act {
+        Act::TakeAll => return,
         Act::FrameThenStay(_) => {
             conn.closed().await;
             return;
         }
-        Act::FrameThenShutdown(_) | Act::Shutdown => (
+        Act::FrameThenShutdown(_) | Act::Shutdown | Act::TakeThenShutdown(_) => (
             ServerMsg::error(codes::SERVER_SHUTDOWN, "Restarting."),
             0u32,
             codes::SERVER_SHUTDOWN,
@@ -149,12 +171,65 @@ async fn play(conn: quinn::Connection, act: Act) {
     conn.close(code.into(), reason.as_bytes());
 }
 
+/// Opens tracks and writes down the frames, until `n` came or the client leaves.
+async fn take(
+    conn: &quinn::Connection,
+    out: &mut quinn::SendStream,
+    control: &mut quinn::RecvStream,
+    n: usize,
+    got: Arc<Mutex<Vec<String>>>,
+) {
+    let (frame, mut frames) = tokio::sync::mpsc::unbounded_channel();
+    let (ended, mut ends) = tokio::sync::mpsc::unbounded_channel();
+    let conn = conn.clone();
+    tokio::spawn(async move {
+        while let Ok(mut stream) = conn.accept_uni().await {
+            read_uni_header(&mut stream).await.unwrap();
+            while let Ok(Some(payload)) = read_record(&mut stream, 65536).await {
+                let text = String::from_utf8(payload.to_vec()).unwrap();
+                got.lock().unwrap().push(text);
+                let _ = frame.send(());
+            }
+            let _ = ended.send(());
+        }
+    });
+    let enough = async {
+        for _ in 0..n {
+            frames.recv().await;
+        }
+    };
+    let answers = async {
+        while let Ok(Some(message)) = read_control::<ClientMsg, _>(control).await {
+            match message {
+                ClientMsg::OpenTrack {
+                    req, name, mode, ..
+                } => {
+                    let track = json!({"type": "track_opened", "req": req, "track": {
+                        "id": 7, "name": name, "mode": mode, "session": SESSION, "via": "quic",
+                        "sender": {"uuid": BOB.uuid, "id": BOB.id, "kind": BOB.kind}}});
+                    let opened: ServerMsg = serde_json::from_value(track).unwrap();
+                    write_control(out, &opened).await.unwrap();
+                }
+                ClientMsg::Leave => {
+                    // Everything on the frames' stream has arrived, but it may not be read yet.
+                    let _ = tokio::time::timeout(Duration::from_secs(2), ends.recv()).await;
+                    return;
+                }
+                _ => {}
+            }
+        }
+    };
+    tokio::select! {
+        () = enough => {}
+        () = answers => {}
+    }
+}
+
 fn welcome() -> Welcome {
     let bob = json!({"uuid": BOB.uuid, "id": BOB.id, "kind": BOB.kind});
-    let session = "0192f3a1-0000-7000-8000-000000000b0b";
     let other = "0192f3a1-0000-7000-8000-00000000a11c";
     serde_json::from_value(json!({
-        "session": session,
+        "session": SESSION,
         "you": bob,
         "room": {"id": ROOM, "name": "demo", "owner": bob, "join": {"mode": "everyone"},
                  "send": {"mode": "everyone"}, "created_at": "2026-10-31T12:00:00Z",
@@ -288,4 +363,136 @@ fn a_first_join_that_fails_is_not_repeated() {
     let run = listen(&[Act::Shutdown], &[]);
     assert_eq!((run.code, run.hellos), (1, 1), "{}", run.err);
     assert!(Uuid::try_parse(ROOM).is_ok());
+}
+
+/// A running `send` with an open stdin.
+struct Sending {
+    child: Child,
+    /// What it says on stderr, line by line.
+    says: BufReader<std::process::ChildStderr>,
+    relay: Relay,
+    _accounts: FakeAccounts,
+    _home: tempfile::TempDir,
+}
+
+impl Sending {
+    fn start(acts: &[Act], args: &[&str]) -> Self {
+        let relay = relay(acts);
+        let accounts = FakeAccounts::start();
+        let home = tempfile::tempdir().unwrap();
+        common::cli(home.path(), &relay.api, &accounts.url)
+            .args(["login", "--slt-stdin"])
+            .write_stdin(accounts.slt(&BOB))
+            .assert()
+            .success();
+        let mut child = Command::new(assert_cmd::cargo::cargo_bin("silicon-stream"))
+            .env_clear()
+            .env("SILICON_HOME", home.path())
+            .env("SILICON_STREAM_BACKEND_URL", &relay.api)
+            .env("SILICON_ACCOUNTS_BACKEND_URL", &accounts.url)
+            .env("STREAM_CA_CERT", &relay.cert)
+            .args(["--json", "send", ROOM])
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Self {
+            says: BufReader::new(child.stderr.take().unwrap()),
+            child,
+            relay,
+            _accounts: accounts,
+            _home: home,
+        }
+    }
+
+    fn write(&mut self, text: &str) {
+        let stdin = self.child.stdin.as_mut().unwrap();
+        stdin.write_all(text.as_bytes()).unwrap();
+        stdin.flush().unwrap();
+    }
+
+    /// Ends stdin. Returns the exit code, stdout, the rest of stderr, and the frames that came.
+    fn finish(mut self) -> (i32, String, String, Vec<String>) {
+        drop(self.child.stdin.take());
+        let (mut out, mut err) = (String::new(), String::new());
+        self.says.read_to_string(&mut err).unwrap();
+        let mut stdout = self.child.stdout.take().unwrap();
+        stdout.read_to_string(&mut out).unwrap();
+        let code = self.child.wait().unwrap().code().unwrap_or(-1);
+        (code, out, err, self.relay.got.lock().unwrap().clone())
+    }
+}
+
+#[test]
+fn send_goes_on_after_a_restart_and_sends_nothing_twice() {
+    // The copy stops after one frame, and the next one is stopping too.
+    let mut send = Sending::start(
+        &[Act::TakeThenShutdown(1), Act::Shutdown, Act::TakeAll],
+        &["--stdin", "--lines"],
+    );
+    send.write("one\n");
+    let mut first = String::new();
+    send.says.read_line(&mut first).unwrap();
+    assert!(first.contains("Joining the room again"), "{first}");
+    assert!(first.contains("nothing is sent twice"), "{first}");
+    // Written while nobody is there: it waits.
+    send.write("two\nthree\n");
+    let hellos = send.relay.hellos.clone();
+    let (code, out, err, got) = send.finish();
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(got, ["one", "two", "three"], "{err}");
+    assert_eq!(hellos.load(Ordering::SeqCst), 3, "{err}");
+    let result = json_of(out.as_bytes());
+    assert_eq!(
+        (&result["frames"], &result["rejoined"]),
+        (&json!(3), &json!(1))
+    );
+    // The second try says that it tries, but not again what is lost.
+    assert!(err.contains("Joining the room again"), "{err}");
+    assert!(!err.contains("nothing is sent twice"), "{err}");
+}
+
+#[test]
+fn send_in_chunks_goes_on_too() {
+    let mut send = Sending::start(
+        &[Act::TakeThenShutdown(0), Act::TakeAll],
+        &["--stdin", "--chunk", "2"],
+    );
+    let mut first = String::new();
+    send.says.read_line(&mut first).unwrap();
+    send.write("aabbc");
+    let (code, out, err, got) = send.finish();
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(got, ["aa", "bb", "c"], "{err}");
+}
+
+#[test]
+fn send_ends_when_the_room_is_gone_after_a_restart() {
+    let mut send = Sending::start(
+        &[Act::TakeThenShutdown(1), Act::Refuse(KickReason::NotFound)],
+        &["--stdin", "--lines"],
+    );
+    send.write("one\n");
+    let hellos = send.relay.hellos.clone();
+    let (code, out, err, got) = send.finish();
+    assert_eq!(code, 1, "{out}{err}");
+    assert_eq!(got, ["one"]);
+    assert_eq!(hellos.load(Ordering::SeqCst), 2, "{err}");
+}
+
+#[test]
+fn a_single_frame_is_not_tried_again() {
+    for args in [&["hello"][..], &["--stdin"]] {
+        let mut send = Sending::start(&[Act::TakeThenShutdown(0), Act::TakeAll], args);
+        if args == ["--stdin"] {
+            send.write("hello");
+        }
+        let hellos = send.relay.hellos.clone();
+        let (code, out, err, got) = send.finish();
+        assert_eq!(code, 1, "{out}{err}");
+        assert!(got.is_empty(), "{got:?}");
+        assert_eq!(hellos.load(Ordering::SeqCst), 1, "{err}");
+    }
 }

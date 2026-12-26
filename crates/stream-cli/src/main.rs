@@ -190,7 +190,10 @@ Examples:
 Over QUIC (the default) the command joins without receiving, opens the track, sends, then closes the
 track and leaves once reliable frames are delivered to the server. --via http sends each frame with
 POST /v1/rooms/ROOM/send instead. The sign-in is renewed while sending, so a stream of frames (--lines,
---chunk) can run for days. Content type: text/plain for a message, --lines and text on stdin,
+--chunk) can run for days. When Silicon Stream restarts or the connection is lost, such a stream over QUIC
+says so on stderr and joins again by itself. Frames that were still on their way then are lost, because
+nothing is ever sent twice; the rest of the input waits and is sent afterwards. It gives up after 5 minutes
+(exit 1). A single frame is not tried again. Content type: text/plain for a message, --lines and text on stdin,
 application/octet-stream otherwise, unless --type says. A frame is at most the server's max_frame_bytes
 (1 MiB by default); cut bigger input with --chunk or --lines. Frames sent when nobody listens are dropped.")]
     Send(SendArgs),

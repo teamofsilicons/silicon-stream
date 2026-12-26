@@ -1,8 +1,8 @@
-//! Joining the room again after the connection was lost, for `listen`.
+//! Joining the room again after the connection was lost, for `listen` and a streaming `send`.
 //!
 //! Silicon Stream runs as several copies, and one of them stopping (every release does that) is
-//! normal: its sessions end with `server_shutdown` and another copy takes the room. So `listen`
-//! joins again by itself, with growing and slightly random pauses, so that everybody who was in
+//! normal: its sessions end with `server_shutdown` and another copy takes the room. So both
+//! join again by themselves, with growing and slightly random pauses, so that everybody who was in
 //! the room doesn't come back at the same moment. It gives up after [`GIVE_UP`].
 
 use std::time::Duration;
@@ -59,14 +59,32 @@ impl Trouble {
 pub struct Rejoiner {
     trouble: Option<Trouble>,
     joined: Instant,
+    /// What the loss means for the user, said with every try.
+    missed: &'static str,
+    /// The same, said only once.
+    once: Option<&'static str>,
 }
 
 impl Rejoiner {
-    /// For a session that has just been joined.
-    pub fn new() -> Self {
+    /// For `listen`, which has just joined.
+    pub fn listening() -> Self {
         Self {
             trouble: None,
             joined: Instant::now(),
+            missed: "; what is sent until then is missed",
+            once: None,
+        }
+    }
+
+    /// For `send`, which has just joined.
+    pub fn sending() -> Self {
+        Self {
+            missed: "",
+            once: Some(
+                " Frames that were still on their way are lost: nothing is sent twice. \
+                 The rest of the input waits and is sent afterwards.",
+            ),
+            ..Self::listening()
         }
     }
 
@@ -94,9 +112,11 @@ impl Rejoiner {
             output::warn(
                 ctx.json,
                 &format!(
-                    "{} Joining the room again in {:.1} s; what is sent until then is missed.",
+                    "{} Joining the room again in {:.1} s{}.{}",
                     sentence(&problem),
-                    pause.as_secs_f64()
+                    pause.as_secs_f64(),
+                    self.missed,
+                    self.once.take().unwrap_or_default()
                 ),
             );
             tokio::time::sleep(pause).await;

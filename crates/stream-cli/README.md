@@ -17,7 +17,7 @@ It is built on the Rust package in `../stream-client` and is released through Si
    that only one process does this at a time.
 4. The command runs: `auth.rs` (login, logout, whoami), `rooms.rs`, `send.rs`, `listen.rs` or
    `notifications.rs`. `renew.rs` keeps the sign-in fresh while `listen` or `send` runs for days, and
-   `rejoin.rs` brings `listen` back into the room when its connection was lost.
+   `rejoin.rs` brings both back into the room when their connection was lost.
 5. `src/output.rs` prints the result and `src/error.rs` turns a failure into a code, a hint and an exit
    code.
 
@@ -68,8 +68,10 @@ addresses. The CLI records nothing about how it is used.
   half a second at first, then after longer and slightly random pauses. After 5 minutes without success it
   stops with exit code 1. A deleted room, lost access or a refused sign-in still ends it, and so does a
   first join that fails.
-- **`send` does not come back by itself.** A running `send --stdin` ends with exit code 1 when its
-  connection is lost, because it can't know which frames arrived.
+- **`send --lines` and `send --chunk` come back by themselves too, but never send a frame twice.** They
+  can't know which of the last frames arrived, so the ones that were on their way are lost. The rest of
+  the input waits and is sent afterwards. This is only for QUIC. A single frame and `--via http` end with
+  exit code 1 when the connection is lost.
 - **`notifications listen` uses your Ting sign-in,** so sign in with `ting login` in the same
   `SILICON_HOME` first.
 - **Print through `output.rs`, never `println!`.** That one crashes when the output is closed, for example
