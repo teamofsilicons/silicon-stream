@@ -109,8 +109,8 @@ does not matter which one a person reaches.
 - **A copy owns its rooms for `STREAM_OWNERSHIP_SECONDS`** (8) at a time. It renews that four
   times as often and reads in the same transaction which rooms are still its own. Before every
   single frame that goes out it looks whether that time is over, on a clock that only goes
-  forward. If it is, the frame waits. Another copy can take the room only after that time, by
-  the clock of Postgres. So a copy that was paused, is slow or is cut off never sends next to
+  forward. If it is, the frame waits. A copy counts an eighth less for itself (7 of the 8
+  seconds). Another copy can take the room only after the whole time, by the clock of Postgres. So a copy that was paused, is slow or is cut off never sends next to
   the new home.
 - **After a pause** a copy first asks Postgres, then closes the rooms it lost together with
   everything that waits in them, and only then goes on. Until then its UDP socket stays silent.
@@ -119,13 +119,15 @@ does not matter which one a person reaches.
 - **Without an answer from Postgres** rooms stand still when their time is over, and go on when
   it answers again. After three minutes everybody is told to connect again.
 - **When a copy dies**, its rooms can start on another one after `STREAM_OWNERSHIP_SECONDS`.
+  Who joins such a room meanwhile waits for it, 9 seconds at most, and then hears
+  `server_shutdown` and tries again.
   WebSockets end with it. QUIC has no such sign, so the next copy at the same address answers old
   connections with a stateless reset: the keys for that come from `STREAM_COPY_SECRET`, each with
   a label of its own.
 - **When a copy stops** and another one is there, it gives its rooms away one after the other,
   those with an open track when that closes or after `STREAM_DRAIN_SECONDS`. When there is no
   other copy it does not wait: everybody is told to connect again at once, and it ends within
-  seconds. In both cases its rooms are free the moment it has ended.
+  seconds, 25 at most. In both cases its rooms are free the moment it has ended.
   HTTP requests that are running are finished, for up to 24 seconds after it was told to stop.
 - **Frames sent while a room changes its copy are lost**, as for everybody who is not connected.
 - The limits of sessions per account and of invitations count all copies together. The counts of
@@ -508,8 +510,9 @@ points.
 - `listen --json` also prints event lines (`joined`, `track_opened`, `member_left`, `kicked`,
   `closed`, …), each with a `type` field. Frames are `type: "frame"`.
 - `listen` exits 0 on Ctrl-C, SIGTERM, a deleted room or a closed stdout. A kick exits 1, or 3
-  when the sign-in was refused or expired. Server shutdown exits 1 with code
-  `server_shutdown`. Exit 130 is used for Ctrl-C during the device flow or a streaming send.
+  when the sign-in was refused or expired. When the server stops or the connection is lost, it
+  joins again by itself, and gives up after 5 minutes with exit 1 and the code of the loss (for
+  example `server_shutdown`). A streaming `send` does the same. Exit 130 is used for Ctrl-C during the device flow or a streaming send.
 - `--no-receive` is implemented. `login --open` opens the browser on request; it is not
   automatic.
 - Plain `http://` URLs are accepted only for this machine (localhost, 127.0.0.0/8, ::1); the
