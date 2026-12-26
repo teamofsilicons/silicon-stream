@@ -89,6 +89,14 @@ impl Answer {
     }
 }
 
+/// How long a program has used a processor until now, in seconds.
+#[derive(Debug, Clone, Copy)]
+pub struct Processor {
+    pub used: f64,
+    /// When that was, in seconds since the machine started.
+    pub at: f64,
+}
+
 pub struct World {
     pub neighbours: Neighbours,
     pub front: Front,
@@ -293,6 +301,21 @@ impl World {
 
     pub async fn memory(&self, n: u8) -> String {
         self.ask(&format!("memory {n}")).await
+    }
+
+    pub async fn processor(&self, n: u8) -> Processor {
+        let answer = self.ask(&format!("processor {n}")).await;
+        let numbers: Vec<f64> = answer
+            .split(' ')
+            .map(|number| number.parse().expect("a number"))
+            .collect();
+        let [ticks, a_second, at] = numbers[..] else {
+            panic!("three numbers, not {answer:?}");
+        };
+        Processor {
+            used: ticks / a_second,
+            at,
+        }
     }
 
     /// What Postgres answers: one line per row, `|` between columns.

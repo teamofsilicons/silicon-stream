@@ -7,6 +7,7 @@
 #   two-copies.sh ws stop      only these parts
 #   two-copies.sh --quic off   with STREAM_QUIC=off: every part that needs no QUIC
 #   two-copies.sh --quic both  with it and without it, side by side
+#   two-copies.sh --measure    what one copy needs in a small pod. measure.sh shows only the numbers
 #
 #   STREAM_IMAGE=name          test this image, don't build one
 #   STREAM_PARTS_AT_ONCE=4     how many parts run side by side
@@ -23,7 +24,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 postgres=postgres:18-alpine
 
-# The parts for so many copies, with QUIC on or off.
+# The parts for so many copies (or `measure`), with QUIC on or off.
 parts() {
   awk -v copies="$1" -v quic="$2" '!/^#/ && index($2, copies) && (quic == "on" || $3 != "QUIC") { print $1 }' \
     "$here/two_copies/parts.txt"
@@ -65,6 +66,11 @@ answer() {
     unpause) docker unpause "$world-copy$1" >/dev/null && echo ok ;;
     rm) docker rm -f -v "$world-copy$1" >/dev/null && echo ok ;;
     state) out=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$world-copy$1") && echo "ok $out" ;;
+    processor) # what its program has used until now, how many of that are a second, and the time
+      # shellcheck disable=SC2016 # for awk, not for this shell
+      out=$(docker run --rm "${labels[@]}" --network none --pid "container:$world-copy$1" --entrypoint sh "$run:test" \
+        -c 'echo "$(awk "{ print \$14 + \$15 }" /proc/1/stat) $(getconf CLK_TCK) $(cut -d" " -f1 /proc/uptime)"') && echo "ok $out"
+      ;;
     memory) out=$(docker stats --no-stream --format '{{.MemUsage}}' "$world-copy$1") && echo "ok $out" ;;
     logs) out=$(docker logs "$world-copy$1" 2>&1 | base64_line) && echo "ok $out" ;;
     sql) out=$(printf '%s' "$1" | base64 -d | docker exec -i "$world-postgres" psql -U postgres -Atq | base64_line) && echo "ok $out" ;;
@@ -80,7 +86,7 @@ one() {
   # The second one is for this part alone: names are not enough, `race` is also the start of `race-quic`.
   labels=(--label "$label" --label "stream-part=$world")
   # The server's image runs the way a pod does: read-only disk, no rights, little memory.
-  pod=(--read-only --cap-drop ALL --security-opt no-new-privileges --memory 512m --network "container:$world"
+  pod=(--read-only --cap-drop ALL --security-opt no-new-privileges ${STREAM_POD_SIZE:---memory 512m} --network "container:$world"
     -v "$world-shared:/shared:ro" -e STREAM_COPY_SECRET
     -e "DATABASE_URL=postgres://postgres:test@127.0.0.1:5432/postgres")
   docker volume create "${labels[@]}" "$world-shared" >/dev/null || exit 1
@@ -125,21 +131,30 @@ fi
 
 modes=on
 export STREAM_TEST_COPIES=2
+which=
 while [ $# -gt 0 ]; do
   case "$1 ${2:-}" in
     "--list "*) cat "$here/two_copies/parts.txt"; exit ;;
     "--copies 1" | "--copies 2") STREAM_TEST_COPIES=$2 ;;
     "--quic on" | "--quic off") modes=$2 ;;
     "--quic both") modes="on off" ;;
-    --*) echo "--list, --copies 1, --copies 2, --quic on, --quic off or --quic both" >&2; exit 2 ;;
+    "--measure "*)
+      # The smallest pod we want to run in.
+      which=measure STREAM_TEST_COPIES=1
+      export STREAM_POD_SIZE="--cpus 0.25 --memory 128m"
+      shift
+      continue
+      ;;
+    --*) echo "--list, --copies 1, --copies 2, --quic on, --quic off, --quic both or --measure" >&2; exit 2 ;;
     *) break ;;
   esac
   shift 2
 done
+which=${which:-$STREAM_TEST_COPIES}
 for name in "$@"; do
   # Leaving out what somebody asked for by name would look like a passed test.
   for mode in $modes; do
-    grep -qxe "$name" <(parts "$STREAM_TEST_COPIES" "$mode") ||
+    grep -qxe "$name" <(parts "$which" "$mode") ||
       { echo "no such part with $STREAM_TEST_COPIES copies and QUIC $mode: $name. Try --list" >&2; exit 2; }
   done
 done
@@ -148,7 +163,7 @@ for mode in $modes; do
   while IFS= read -r name; do
     [ $# = 0 ] || grep -qxe "$name" <(printf '%s\n' "$@") || continue
     wanted+=("$mode:$name")
-  done < <(parts "$STREAM_TEST_COPIES" "$mode")
+  done < <(parts "$which" "$mode")
 done
 [ ${#wanted[@]} -gt 0 ] || { echo "there is nothing to test" >&2; exit 2; }
 docker version >/dev/null || { echo "Docker does not answer" >&2; exit 1; }

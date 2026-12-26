@@ -13,7 +13,8 @@ The server is built to run as several copies at once, but that is not switched o
 | `deploy/pod.yaml` | What Stream needs from the infrastructure |
 | `.env.example` | Every setting |
 | `test.sh` | Runs all backend tests against a finished image. This has to pass before anything goes live |
-| `two-copies.sh` | Does the work for `test.sh`, and also tests two copies |
+| `measure.sh` | Measures what one copy needs in a small pod |
+| `two-copies.sh` | Does the work for `test.sh` and `measure.sh`, and also tests two copies |
 | `two_copies.rs`, `two_copies/`, `test.Dockerfile` | The test's own program, its list of parts and its image |
 | `check-settings.py` | Checks that `.env.example` has every setting |
 
@@ -83,7 +84,21 @@ rooms and neighbours in it are made up.
 | `STREAM_IMAGE` | Test this image, don't build one |
 | `STREAM_PARTS_AT_ONCE` | How many parts run side by side (4) |
 
-### What it measured
+### Measure a small pod
+
+```sh
+bash deploy/pods/measure.sh stream-server
+```
+
+This gives one copy a quarter of a processor and 128 MB. It takes about six minutes and prints one line for each number:
+
+- Memory and processor use when nobody is there.
+- How many HTTP sends it takes in a second, and how long the slowest 5 in 100 take.
+- What the website asks when somebody opens it with ten organization rooms and leaves the tab open for five minutes.
+
+To compare two versions, build an image of each and run it for both, on the same computer with nothing else to do.
+
+### What the test measured
 
 One copy, on GitHub's ARM Linux, on 2026-12-26:
 

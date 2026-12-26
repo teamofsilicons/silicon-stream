@@ -360,12 +360,17 @@ pub async fn hello_ws(
     room: Uuid,
     door: Door,
 ) -> Result<Socket, String> {
+    hello_ws_with(world.neighbours.token(user), room, door).await
+}
+
+/// The same with this token.
+pub async fn hello_ws_with(token: String, room: Uuid, door: Door) -> Result<Socket, String> {
     let url = format!("{}/v1/rooms/{room}/ws", door.ws());
     let (mut socket, _) = tokio_tungstenite::connect_async(url)
         .await
         .map_err(|e| e.to_string())?;
     let hello = ClientMsg::Hello {
-        token: Token::new(world.neighbours.token(user)),
+        token: Token::new(token),
         room,
         receive: true,
         client: None,

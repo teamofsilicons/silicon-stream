@@ -1,11 +1,12 @@
 //! Stand-ins for Accounts, Organizations, Contacts and Ting. Everybody in them is made up.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use axum::extract::{Form, Path, Query, State};
+use axum::extract::{Form, MatchedPath, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -74,6 +75,8 @@ struct Inner {
     /// Address books: whose, and about whom.
     contacts: Mutex<HashMap<(Uuid, Uuid), Value>>,
     ting: Mutex<Ting>,
+    /// How often the server asked, by neighbour and call.
+    asked: Mutex<BTreeMap<String, u64>>,
 }
 
 #[derive(Default)]
@@ -104,12 +107,13 @@ impl Neighbours {
             grants: Mutex::default(),
             contacts: Mutex::default(),
             ting: Mutex::default(),
+            asked: Mutex::default(),
         });
         Self {
-            accounts: serve(accounts(inner.clone())).await,
-            organizations: serve(organizations()).await,
-            contacts: serve(contacts(inner.clone())).await,
-            ting: serve(ting(inner.clone())).await,
+            accounts: serve("accounts", accounts(inner.clone()), &inner).await,
+            organizations: serve("organizations", organizations(), &inner).await,
+            contacts: serve("contacts", contacts(inner.clone()), &inner).await,
+            ting: serve("ting", ting(inner.clone()), &inner).await,
             inner,
         }
     }
@@ -121,6 +125,11 @@ impl Neighbours {
 
     pub fn token_for(&self, user: &User, app: &str, seconds: i64) -> String {
         mint(&self.inner, user, app, seconds)
+    }
+
+    /// How often the server asked its neighbours until now, by neighbour and call.
+    pub fn asked(&self) -> BTreeMap<String, u64> {
+        self.inner.asked.lock().expect("counting").clone()
     }
 
     /// What `silicon-stream login --slt-stdin` takes, once.
@@ -152,7 +161,21 @@ fn grant(inner: &Inner, kind: &str, user: &'static User) -> String {
     grant
 }
 
-async fn serve(app: Router) -> String {
+async fn serve(name: &'static str, app: Router, inner: &Arc<Inner>) -> String {
+    let inner = inner.clone();
+    let count = move |request: Request, next: Next| {
+        let path = request.extensions().get::<MatchedPath>();
+        let path = path.map_or("an unknown path", MatchedPath::as_str);
+        let call = format!("{name} {} {path}", request.method());
+        *inner
+            .asked
+            .lock()
+            .expect("counting")
+            .entry(call)
+            .or_default() += 1;
+        next.run(request)
+    };
+    let app = app.layer(axum::middleware::from_fn(count));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("a port");

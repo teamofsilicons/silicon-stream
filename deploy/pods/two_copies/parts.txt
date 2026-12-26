@@ -17,3 +17,7 @@ kill          2       -      a copy breaks without warning (WebSocket)
 kill-quic     2       QUIC   the same with QUIC
 pause         2       -      a copy sleeps, another one takes its room, the first one wakes up: not one old frame (WebSocket)
 pause-quic    2       QUIC   the same with QUIC
+# What a copy needs in a small pod: measure.sh. No other run starts these.
+measure-idle     measure  -  memory and processor use of a copy that nobody uses, over 30 seconds
+measure-sends    measure  -  how many HTTP sends a second, and how long the slowest 5 in 100 take
+measure-website  measure  -  what the website with ten organization rooms asks in five minutes

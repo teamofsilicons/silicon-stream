@@ -10,6 +10,8 @@
 
 #[path = "two_copies/api.rs"]
 mod api;
+#[path = "two_copies/measure.rs"]
+mod measure;
 #[path = "two_copies/neighbours.rs"]
 mod neighbours;
 #[path = "two_copies/parts.rs"]
@@ -66,6 +68,9 @@ fn main() -> ExitCode {
             "pause-quic" => parts::pause(Quic).await,
             "listen" => parts::listen().await,
             "inner" => parts::inner().await,
+            "measure-idle" => measure::idle().await,
+            "measure-sends" => measure::sends().await,
+            "measure-website" => measure::website().await,
             other => panic!("{other} is in parts.txt, but nothing runs it"),
         }
     });
