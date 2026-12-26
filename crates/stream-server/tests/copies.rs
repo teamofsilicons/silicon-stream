@@ -359,6 +359,10 @@ async fn a_stopping_copy_gives_its_rooms_to_the_other() {
     assert!(!stopping.is_finished());
     let ready = reqwest::get(format!("{a_base}/readyz")).await.unwrap();
     assert_eq!(ready.status().as_u16(), 503);
+    assert_eq!(ready.headers()["connection"], "close");
+    // A WebSocket can still begin there: its answer says `Connection: upgrade`, not `close`.
+    let ws = format!("{}/v1/rooms/{busy}/ws", a_base.replace("http://", "ws://"));
+    tokio_tungstenite::connect_async(ws).await.unwrap();
     sender
         .send_msg(&silicon_stream_proto::ClientMsg::CloseTrack { track })
         .await;

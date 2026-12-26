@@ -128,7 +128,9 @@ pub fn router(hub: Arc<Hub>) -> Router {
             |State(hub): Shared, request: Request, next: Next| async move {
                 let private = request.headers().contains_key(header::AUTHORIZATION);
                 let mut response = next.run(request).await;
-                if hub.cluster.as_ref().is_some_and(|c| c.is_draining()) {
+                // The answer that begins a WebSocket needs its own `Connection: upgrade`.
+                let switches = response.status() == StatusCode::SWITCHING_PROTOCOLS;
+                if !switches && hub.cluster.as_ref().is_some_and(|c| c.is_draining()) {
                     // This copy is stopping: the next request should go to another one.
                     response
                         .headers_mut()
