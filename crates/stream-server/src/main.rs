@@ -9,7 +9,7 @@ use tracing_subscriber::EnvFilter;
 
 fn main() -> ExitCode {
     let command = Command::parse(std::env::args_os()).unwrap_or_else(|e| e.exit());
-    // Built by hand (not #[tokio::main]) so the worker count is ours: the CPUs, at most 4,
+    // Built by hand (not #[tokio::main]) so the worker count is ours: the CPUs, at most 2,
     // unless STREAM_WORKER_THREADS says otherwise. TOKIO_WORKER_THREADS is not consulted.
     let workers = match &command {
         Command::Serve(config) => config.runtime_workers().max(1),
@@ -31,13 +31,15 @@ fn main() -> ExitCode {
 async fn execute(command: Command) -> ExitCode {
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("info,tower_http=warn,quinn=warn"));
-    // Logs go to stderr; colors only on a terminal (a log file stays plain text).
-    let ansi = std::io::IsTerminal::is_terminal(&std::io::stderr());
-    tracing_subscriber::fmt()
+    // Logs go to stderr: text for a person at a terminal, else one JSON object per line.
+    let logs = tracing_subscriber::fmt()
         .with_env_filter(filter)
-        .with_writer(std::io::stderr)
-        .with_ansi(ansi)
-        .init();
+        .with_writer(std::io::stderr);
+    if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        logs.init();
+    } else {
+        logs.json().init();
+    }
     match run(command).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -76,7 +78,11 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     tracing::info!(workers = config.runtime_workers(), "async runtime started");
     let server = silicon_stream_server::start(config).await?;
     stopped().await;
-    server.shutdown().await;
+    tokio::select! {
+        () = server.shutdown() => {}
+        // A person who does not want to wait until running streams are over.
+        () = stopped() => tracing::warn!("told to stop a second time: stopping at once"),
+    }
     Ok(())
 }
 

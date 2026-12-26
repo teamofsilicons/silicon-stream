@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -304,13 +305,12 @@ async fn rooms_per_owner_limit() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn state_file_round_trip() {
-    let accounts = FakeAccounts::start().await;
-    let dir = tempfile::tempdir().unwrap();
-    let state = dir.path().join("rooms.json");
-    let mut config = test_config(&accounts.url, dir.path());
-    config.state_file = Some(state.clone());
-    let t = TestServer::start_config(accounts, dir, config.clone()).await;
+async fn rooms_survive_a_restart() {
+    let Some(database) = Database::new().await else {
+        return;
+    };
+    let accounts = Arc::new(FakeAccounts::start().await);
+    let t = database.copy(&accounts, |_| {}).await;
     let a = t
         .create_room(
             &ALICE,
@@ -330,23 +330,21 @@ async fn state_file_round_trip() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let (accounts, dir) = t.stop().await;
+    t.stop().await;
 
-    let saved = std::fs::read_to_string(&state).unwrap();
+    let saved: Vec<String> = sqlx::query_scalar("SELECT config::text FROM rooms ORDER BY id")
+        .fetch_all(&database.db)
+        .await
+        .unwrap();
+    let saved = saved.join("\n");
     assert!(saved.contains(&a.id.to_string()) && saved.contains(&b.id.to_string()));
     assert!(!saved.contains(&doomed.id.to_string()));
     assert!(
         !saved.contains("c:bob") && !saved.contains("si:alice"),
         "uuids only: {saved}"
     );
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&state).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-    }
 
-    let t = TestServer::start_config(accounts, dir, config).await;
+    let t = database.copy(&accounts, |_| {}).await;
     let (_, body) = t.get(&format!("/v1/rooms/{}", a.id), &BOB).await;
     let again: Room = serde_json::from_value(body).unwrap();
     assert_eq!(again.name, "kept");
@@ -357,51 +355,29 @@ async fn state_file_round_trip() {
     let list: RoomList = serde_json::from_value(body).unwrap();
     assert_eq!(list.rooms.iter().map(|r| r.id).collect::<Vec<_>>(), [b.id]);
     t.stop().await;
+    database.end().await;
 }
 
 /// The real binary in dev mode, with Silicon Accounts unreachable: it starts, serves
-/// /healthz and /v1/meta, and stops cleanly on SIGTERM (writing the state file).
+/// /healthz and /v1/meta, and stops cleanly on SIGTERM.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn binary_starts_in_dev_mode_and_stops_on_sigterm() {
     let dir = tempfile::tempdir().unwrap();
-    let http_port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let quic_port = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
     let cert = dir.path().join("cert.pem");
-    let state = dir.path().join("state.json");
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_stream-server"))
-        .env_clear()
-        .env("STREAM_DEV", "1")
-        .env("STREAM_HTTP_ADDR", format!("127.0.0.1:{http_port}"))
-        .env("STREAM_QUIC_ADDR", format!("127.0.0.1:{quic_port}"))
-        .env("STREAM_DEV_CERT_OUT", &cert)
-        .env("STREAM_STATE_FILE", &state)
-        .env("SILICON_ACCOUNTS_BACKEND_URL", "http://127.0.0.1:9")
-        .env("RUST_LOG", "warn")
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+    let mut program = Program::start(&[
+        ("STREAM_DEV", "1"),
+        ("STREAM_DEV_CERT_OUT", cert.to_str().unwrap()),
+        ("SILICON_ACCOUNTS_BACKEND_URL", "http://127.0.0.1:9"),
+    ])
+    .await;
     let http = reqwest::Client::new();
-    let base = format!("http://127.0.0.1:{http_port}");
-    let mut healthy = false;
-    for _ in 0..100 {
-        if let Ok(resp) = http.get(format!("{base}/healthz")).send().await
-            && resp.text().await.unwrap() == "ok"
-        {
-            healthy = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    let base = program.base.clone();
+    for (path, answer) in [("healthz", "ok"), ("readyz", "ready")] {
+        let resp = http.get(format!("{base}/{path}")).send().await.unwrap();
+        assert_eq!(resp.status().as_u16(), 200, "{path}");
+        assert_eq!(resp.text().await.unwrap(), answer, "{path}");
     }
-    assert!(healthy, "the server did not come up");
     let meta: Meta = http
         .get(format!("{base}/v1/meta"))
         .send()
@@ -410,7 +386,7 @@ async fn binary_starts_in_dev_mode_and_stops_on_sigterm() {
         .json()
         .await
         .unwrap();
-    assert_eq!(meta.quic.port, quic_port);
+    assert_eq!(meta.quic.port, program.quic.unwrap().port());
     assert_eq!(meta.accounts_url, "http://127.0.0.1:9");
     assert!(
         std::fs::read_to_string(&cert)
@@ -426,22 +402,55 @@ async fn binary_starts_in_dev_mode_and_stops_on_sigterm() {
         .unwrap();
     assert_eq!(resp.status().as_u16(), 503);
 
-    let pid = child.id().unwrap().to_string();
-    let killed = std::process::Command::new("kill")
-        .args(["-TERM", &pid])
-        .status()
-        .unwrap();
-    assert!(killed.success());
-    let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
-        .await
-        .expect("no exit after SIGTERM")
-        .unwrap();
+    program.signal("TERM");
+    let status = program.ended(Duration::from_secs(10)).await;
     assert!(status.success(), "{status:?}");
-    assert!(
-        std::fs::read_to_string(&state)
-            .unwrap()
-            .contains("\"rooms\"")
-    );
+}
+
+/// The real binary with Postgres: it is ready, and when it is told to stop it saves what it has
+/// and takes its name off the list of copies.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_with_postgres_stops_on_sigterm() {
+    let Some(database) = Database::new().await else {
+        return;
+    };
+    let accounts = FakeAccounts::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let cert = dir.path().join("cert.pem");
+    let mut program = Program::start(&[
+        ("STREAM_DEV", "1"),
+        ("STREAM_DEV_CERT_OUT", cert.to_str().unwrap()),
+        ("SILICON_ACCOUNTS_BACKEND_URL", &accounts.url),
+        ("ACCOUNTS_APP_SECRET", SECRET),
+        ("DATABASE_URL", &database.url),
+        ("STREAM_COPY_SECRET", COPY_SECRET),
+    ])
+    .await;
+    let http = reqwest::Client::new();
+    let ready = http
+        .get(format!("{}/readyz", program.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ready.status().as_u16(), 200);
+    let created = http
+        .post(format!("{}/v1/rooms", program.base))
+        .bearer_auth(accounts.token(&ALICE))
+        .json(&json!({"name": "kept"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status().as_u16(), 201);
+    let count = "SELECT (SELECT count(*) FROM copies), (SELECT count(*) FROM rooms)";
+    let counts: (i64, i64) = sqlx::query_as(count).fetch_one(&database.db).await.unwrap();
+    assert_eq!(counts, (1, 1));
+    program.signal("TERM");
+    let status = program.ended(Duration::from_secs(10)).await;
+    assert!(status.success(), "{status:?}");
+    let counts: (i64, i64) = sqlx::query_as(count).fetch_one(&database.db).await.unwrap();
+    assert_eq!(counts, (0, 1));
+    database.end().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -619,17 +628,16 @@ async fn missing_app_credentials_fail_closed() {
 }
 
 /// A room created while the server is shutting down is either refused (503
-/// `server_shutdown`) or in the final state file: a 201 for a room that is gone after the
-/// restart must not happen.
+/// `server_shutdown`) or in Postgres: a 201 for a room that is gone after the restart must not
+/// happen.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_create_in_flight_at_shutdown_is_saved_or_refused() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let accounts = FakeAccounts::start().await;
-    let dir = tempfile::tempdir().unwrap();
-    let state = dir.path().join("rooms.json");
-    let mut config = test_config(&accounts.url, dir.path());
-    config.state_file = Some(state.clone());
-    let t = TestServer::start_config(accounts, dir, config).await;
+    let Some(database) = Database::new().await else {
+        return;
+    };
+    let accounts = Arc::new(FakeAccounts::start().await);
+    let t = database.copy(&accounts, |_| {}).await;
     // Verify one token first, so the late request does not wait for the JWKS.
     t.create_room(&ALICE, json!({})).await;
     let body = br#"{"name":"late"}"#;
@@ -650,9 +658,12 @@ async fn a_create_in_flight_at_shutdown_is_saved_or_refused() {
     let mut response = Vec::new();
     let _ = tokio::time::timeout(WAIT, tcp.read_to_end(&mut response)).await;
     let response = String::from_utf8_lossy(&response).into_owned();
-    // Keep the temp dir alive while the state file is read.
-    let (_accounts, _dir) = stop.await.unwrap();
-    let saved = std::fs::read_to_string(&state).unwrap();
+    stop.await.unwrap();
+    let saved: Vec<String> = sqlx::query_scalar("SELECT config::text FROM rooms")
+        .fetch_all(&database.db)
+        .await
+        .unwrap();
+    let saved = saved.join("\n");
     let status = response.lines().next().unwrap_or_default();
     if status.contains(" 201 ") {
         let room: Value =
@@ -664,6 +675,7 @@ async fn a_create_in_flight_at_shutdown_is_saved_or_refused() {
         assert!(response.contains("server_shutdown"), "{response}");
         assert!(!saved.contains("late"), "{saved}");
     }
+    database.end().await;
 }
 
 /// A raw TCP connection to the HTTP listener.

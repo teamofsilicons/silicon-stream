@@ -20,13 +20,18 @@ use silicon_stream_proto::{
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::hub::{AccountSessions, SessionPermit};
+use crate::hub::{AccountSessions, SessionPermit, TooManySessions};
+use crate::lease::{Gate, Lease};
 use crate::outbox::{Close, Outbox, Push, Wire};
 use crate::rooms::RoomConfig;
 use crate::sync::lock;
 
 /// The message for a room that does not exist or that the caller may not join.
 pub const NO_SUCH_ROOM: &str = "No such room (or you may not join it).";
+
+/// The code of a refusal that no client sees: this copy no longer runs the room, so the request
+/// has to go to the copy that does.
+pub const NOT_HOME: &str = "not_home";
 
 /// A frame arriving from a session.
 #[derive(Debug, Clone)]
@@ -75,6 +80,9 @@ pub enum Dropped {
         /// The limit.
         max: u32,
     },
+    /// The room stands still: this copy cannot say right now whether it still runs it. Never
+    /// reported; a reliable frame waits, a lossy one is gone.
+    StandingStill,
 }
 
 impl Dropped {
@@ -86,6 +94,7 @@ impl Dropped {
             Self::ModeMismatch { .. } => codes::MODE_MISMATCH,
             Self::NotAllowed => codes::SEND_NOT_ALLOWED,
             Self::TooLarge { .. } => codes::FRAME_TOO_LARGE,
+            Self::StandingStill => NOT_HOME,
         }
     }
 
@@ -106,6 +115,9 @@ impl Dropped {
             }
             Self::TooLarge { len, max } => {
                 format!("Dropped a {len}-byte frame on track {track}; the limit is {max} bytes.")
+            }
+            Self::StandingStill => {
+                format!("Dropped frames on track {track}: the room stands still.")
             }
         }
     }
@@ -157,6 +169,8 @@ pub struct JoinRequest {
 pub enum JoinError {
     /// The configuration changed since the room was rendered: render again.
     Stale,
+    /// The room is on its way to another copy: look for it again.
+    Moved,
     /// Refused; the session is kicked with this reason.
     Refused(KickReason, String),
 }
@@ -181,6 +195,9 @@ pub struct HttpSend {
     /// Counts the virtual session against `STREAM_MAX_SESSIONS_PER_ACCOUNT` when it is
     /// created.
     pub sessions: Arc<AccountSessions>,
+    /// Its place, already counted over all copies ([`AccountSessions::acquire`]); `None` counts
+    /// it here, for rooms in memory.
+    pub permit: Option<Result<SessionPermit, TooManySessions>>,
 }
 
 /// The result of an HTTP send.
@@ -241,6 +258,10 @@ struct Inner {
     config: RoomConfig,
     version: u64,
     closed: bool,
+    /// Closed because another copy runs the room (or will): not gone.
+    moved: bool,
+    /// Since when nobody is in it.
+    empty_since: Instant,
     sessions: HashMap<Uuid, Entry>,
     tracks: BTreeMap<u32, Track>,
     /// Open reliable tracks (at most [`MAX_RELIABLE_TRACKS_PER_ROOM`]).
@@ -255,18 +276,27 @@ struct Inner {
 /// One room: its configuration and live state.
 pub struct LiveRoom {
     id: Uuid,
+    gate: Arc<Gate>,
     inner: Mutex<Inner>,
 }
 
 impl LiveRoom {
-    /// A room with nobody in it.
+    /// A room with nobody in it, which only this program runs.
     pub fn new(config: RoomConfig) -> Self {
+        Self::owned(config, Arc::new(Lease::forever()))
+    }
+
+    /// A room with nobody in it, which this copy runs as long as `lease` is valid.
+    pub fn owned(config: RoomConfig, lease: Arc<Lease>) -> Self {
         Self {
             id: config.id,
+            gate: Arc::new(Gate::new(lease)),
             inner: Mutex::new(Inner {
                 config,
                 version: 0,
                 closed: false,
+                moved: false,
+                empty_since: Instant::now(),
                 sessions: HashMap::new(),
                 tracks: BTreeMap::new(),
                 reliable: 0,
@@ -284,6 +314,79 @@ impl LiveRoom {
     /// The room id.
     pub fn id(&self) -> Uuid {
         self.id
+    }
+
+    /// Whether this copy may take in and send the room's frames right now.
+    pub fn gate(&self) -> &Arc<Gate> {
+        &self.gate
+    }
+
+    /// Whether the room takes sessions, sends and changes here.
+    pub fn is_open(&self) -> bool {
+        !self.inner().closed
+    }
+
+    /// Whether it is closed here because another copy runs it (or will).
+    pub fn has_moved(&self) -> bool {
+        self.inner().moved
+    }
+
+    /// How many are in it, and how many tracks are open.
+    pub fn counts(&self) -> (u32, u32) {
+        let inner = self.inner();
+        (count(inner.sessions.len()), count(inner.tracks.len()))
+    }
+
+    /// Whether anybody has a track open.
+    pub fn has_tracks(&self) -> bool {
+        !self.inner().tracks.is_empty()
+    }
+
+    /// Whether `account` already has an HTTP virtual session here.
+    pub fn has_http_session(&self, account: &AccountUuid) -> bool {
+        self.inner().http.contains_key(account)
+    }
+
+    /// Stops the room here because it moves to another copy: nobody joins, nothing is taken in.
+    /// Not if somebody is in it (`empty_for`: or was, that short ago) or has a track open, as
+    /// asked. The people in it are still there: see [`LiveRoom::settled`],
+    /// [`LiveRoom::shutdown`] and [`LiveRoom::is_deserted`].
+    pub fn stop(&self, unless: Unless) -> bool {
+        let mut inner = self.inner();
+        let busy = match unless {
+            Unless::Anything => false,
+            Unless::Tracks => !inner.tracks.is_empty(),
+            Unless::UsedWithin(idle) => {
+                !inner.sessions.is_empty() || inner.empty_since.elapsed() < idle
+            }
+        };
+        if inner.closed || busy {
+            return false;
+        }
+        inner.closed = true;
+        inner.moved = true;
+        true
+    }
+
+    /// Whether everything that was taken in has been given to the network.
+    pub fn settled(&self) -> bool {
+        self.inner()
+            .sessions
+            .values()
+            .all(|e| e.out.as_ref().is_none_or(|out| out.is_empty()))
+    }
+
+    /// Whether every connection that was in it is done, its last word included: each of them
+    /// holds the gate.
+    pub fn is_deserted(&self) -> bool {
+        Arc::strong_count(&self.gate) == 1
+    }
+
+    /// Another copy runs the room: every session ends, and nothing that waits here is sent.
+    pub fn lost(&self) {
+        self.gate.end();
+        self.inner().moved = true;
+        self.close_all(Close::Lost);
     }
 
     /// The current configuration.
@@ -324,6 +427,9 @@ impl LiveRoom {
     pub fn join(&self, req: JoinRequest) -> Result<Uuid, JoinError> {
         let mut inner = self.inner();
         let who = req.account.uuid;
+        if inner.moved {
+            return Err(JoinError::Moved);
+        }
         if inner.closed || !inner.config.access(who, req.membership.as_ref()).read {
             return Err(JoinError::Refused(
                 KickReason::NotFound,
@@ -382,6 +488,7 @@ impl LiveRoom {
                 ),
             ));
         }
+        req.out.hold_to(self.gate.clone());
         req.out.push_control(welcome);
         let joined = ServerMsg::MemberJoined {
             member: entry.member(session),
@@ -486,6 +593,9 @@ impl LiveRoom {
     /// Returns how many listeners it was queued for.
     pub fn relay(&self, from: Uuid, frame: &Inbound) -> Result<u32, Dropped> {
         let inner = self.inner();
+        if inner.moved || !self.gate.open() {
+            return Err(Dropped::StandingStill);
+        }
         inner.may_send_on(from, frame.track, frame.mode)?;
         Ok(fan_out(&inner.listeners, from, frame))
     }
@@ -500,6 +610,9 @@ impl LiveRoom {
     pub fn http_send(&self, req: HttpSend) -> Result<HttpSent, Refusal> {
         let mut inner = self.inner();
         let who = req.account.uuid;
+        if inner.moved || !self.gate.open() {
+            return Err(Refusal::new(NOT_HOME, NO_SUCH_ROOM));
+        }
         if inner.closed || !inner.config.access(who, req.membership.as_ref()).read {
             return Err(Refusal::new(codes::NOT_FOUND, NO_SUCH_ROOM));
         }
@@ -525,9 +638,11 @@ impl LiveRoom {
                         format!("The room has the maximum of {} sessions.", req.max_members),
                     ));
                 }
-                let permit = req.sessions.try_acquire(who).ok_or_else(|| {
-                    Refusal::new(codes::TOO_MANY_SESSIONS, req.sessions.refusal())
-                })?;
+                let permit = match req.permit {
+                    Some(counted) => counted.ok(),
+                    None => req.sessions.try_acquire(who),
+                }
+                .ok_or_else(|| Refusal::new(codes::TOO_MANY_SESSIONS, req.sessions.refusal()))?;
                 let session = Uuid::now_v7();
                 let entry = Entry {
                     membership: req.membership.clone(),
@@ -610,16 +725,20 @@ impl LiveRoom {
         }
         change(&mut inner.config);
         inner.config.updated_at = OffsetDateTime::now_utc();
-        inner.version += 1;
-        let sessions: Vec<_> = inner.sessions.keys().copied().collect();
-        for session in sessions {
-            inner.apply_access(session);
-        }
+        inner.applied();
         Some(inner.config.clone())
     }
 
-    /// The room was deleted: every session is kicked (`room_deleted`).
-    /// Replace the session's current organization membership and immediately apply it.
+    /// Applies settings that are saved already, like [`LiveRoom::reconfigure`].
+    pub fn replace(&self, config: RoomConfig) {
+        let mut inner = self.inner();
+        if !inner.closed && inner.config != config {
+            inner.config = config;
+            inner.applied();
+        }
+    }
+
+    /// Replaces the session's current organization membership and applies it at once.
     pub fn refresh_membership(
         &self,
         session: Uuid,
@@ -632,6 +751,7 @@ impl LiveRoom {
         inner.apply_access(session);
     }
 
+    /// The room was deleted: every session is kicked (`room_deleted`).
     pub fn delete(&self) {
         self.close_all(Close::Kick(
             KickReason::RoomDeleted,
@@ -684,7 +804,27 @@ impl LiveRoom {
     }
 }
 
+/// What keeps a room from stopping ([`LiveRoom::stop`]).
+#[derive(Debug, Clone, Copy)]
+pub enum Unless {
+    /// Nothing.
+    Anything,
+    /// An open track.
+    Tracks,
+    /// Anybody in it, now or within this time.
+    UsedWithin(Duration),
+}
+
 impl Inner {
+    /// The settings changed: everybody's access follows.
+    fn applied(&mut self) {
+        self.version += 1;
+        let sessions: Vec<_> = self.sessions.keys().copied().collect();
+        for session in sessions {
+            self.apply_access(session);
+        }
+    }
+
     fn apply_access(&mut self, session: Uuid) {
         let Some(entry) = self.sessions.get(&session) else {
             return;
@@ -862,6 +1002,9 @@ impl Inner {
         }
         if entry.via == Via::Http {
             self.http.remove(&entry.account.uuid);
+        }
+        if self.sessions.is_empty() {
+            self.empty_since = Instant::now();
         }
         entry.out
     }
@@ -1233,6 +1376,7 @@ mod tests {
             max_members: 8,
             max_tracks: 4,
             sessions: sessions.clone(),
+            permit: None,
         };
         let sent = r.http_send(send(Mode::Reliable)).unwrap();
         assert_eq!(sent.delivered, 1);
@@ -1268,6 +1412,7 @@ mod tests {
             max_members: 8,
             max_tracks: 4,
             sessions: sessions.clone(),
+            permit: None,
         };
         let a = room(Rule::everyone(), Rule::everyone());
         let b = room(Rule::everyone(), Rule::everyone());
@@ -1315,6 +1460,7 @@ mod tests {
                 max_members: 8,
                 max_tracks: 4,
                 sessions,
+                permit: None,
             })
             .unwrap_err();
         assert_eq!(http.code, codes::TOO_MANY_TRACKS);

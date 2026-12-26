@@ -19,10 +19,12 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::accounts::{AuthError, Identity};
+use crate::cluster::{Place, Route, Unavailable};
 use crate::http::Failure;
 use crate::hub::{Hub, SessionPermit};
 use crate::live::{Dropped, Inbound, JoinError, JoinRequest, LiveRoom, NO_SUCH_ROOM};
 use crate::outbox::{Close, Outbox};
+use crate::rooms::RoomConfig;
 use crate::sync::lock;
 
 /// At most this many tracks get a dropped-frame report per session; after that, drops are
@@ -40,6 +42,7 @@ const REMEMBERED_CLOSES: usize = 256;
 pub const MAX_LOSSY_STREAM_READERS: usize = 16;
 
 /// The fields of a `hello`.
+#[derive(Clone)]
 pub struct Hello {
     /// Access token.
     pub token: Token,
@@ -184,6 +187,24 @@ impl SessionCtx {
         self.max_frame_bytes
     }
 
+    /// Relays a frame from this session, like [`SessionCtx::frame`], but a reliable one waits
+    /// while the room stands still (its copy cannot say whether it still runs it).
+    pub async fn deliver(&self, frame: Inbound) -> Result<u32, Dropped> {
+        loop {
+            match self.frame(frame.clone()) {
+                Err(Dropped::StandingStill) if frame.mode == Mode::Reliable => {
+                    let moving = self.room.has_moved();
+                    tokio::select! {
+                        () = self.room.gate().wait(), if !moving => {}
+                        // The session ends: nobody takes the frame any more.
+                        () = self.out.closed() => return Err(Dropped::StandingStill),
+                    }
+                }
+                done => return done,
+            }
+        }
+    }
+
     /// Relays a frame from this session; a dropped frame is reported once per track.
     pub fn frame(&self, frame: Inbound) -> Result<u32, Dropped> {
         let result = if frame.payload.len() > self.max_frame_bytes as usize {
@@ -194,7 +215,9 @@ impl SessionCtx {
         } else {
             self.room.relay(self.id, &frame)
         };
-        if let Err(dropped) = result {
+        if let Err(dropped) = result
+            && dropped != Dropped::StandingStill
+        {
             self.report(frame.track, frame.mode, dropped);
         }
         result
@@ -299,44 +322,149 @@ pub struct Session {
     _permit: SessionPermit,
 }
 
+/// Why a hello led nowhere.
+enum NoEntry {
+    /// The kick to send.
+    Kick(KickReason, String),
+    /// The room is on its way to another copy: look for it again.
+    Moving,
+}
+
+impl From<(KickReason, String)> for NoEntry {
+    fn from((reason, message): (KickReason, String)) -> Self {
+        Self::Kick(reason, message)
+    }
+}
+
+fn no_such_room() -> NoEntry {
+    NoEntry::Kick(KickReason::NotFound, NO_SUCH_ROOM.to_owned())
+}
+
+/// Where a hello led.
+pub enum Entered<T> {
+    /// Into the room, on this copy.
+    Joined(Box<Session>),
+    /// To the copy that runs the room.
+    PassedOn(T),
+    /// Nowhere: how the connection ends.
+    Refused(Close),
+}
+
+/// Pause before a room is looked for again.
+const AGAIN: Duration = Duration::from_millis(200);
+
+/// Verifies the hello and brings the session into its room: on this copy (then the `welcome` is
+/// the first thing queued in `out`), or with `pass_on` to the copy that runs it (`None`: that
+/// copy is not there, or does not run it any more). A room that is moving, or whose copy just
+/// died, is looked for again for some seconds.
+///
+/// A connection that another copy passed on (`passed`) is never passed on again.
+pub async fn enter<T, F>(
+    hub: &Arc<Hub>,
+    hello: &Hello,
+    via: Via,
+    out: &Arc<Outbox>,
+    passed: bool,
+    pass_on: impl Fn(Route) -> F,
+) -> Entered<T>
+where
+    F: Future<Output = Option<T>>,
+{
+    let kick = |reason, message| Entered::Refused(Close::Kick(reason, message));
+    let identity = match hub.accounts.verify(hello.token.expose()).await {
+        Ok(identity) => identity,
+        Err(e) => return kick(KickReason::Unauthorized, e.to_string()),
+    };
+    let patience = hub
+        .cluster
+        .as_ref()
+        .map_or(Duration::ZERO, |cluster| cluster.patience());
+    let end = tokio::time::Instant::now() + patience;
+    loop {
+        match hub.find(hello.room).await {
+            Ok(Place::NoRoom) => return kick(KickReason::NotFound, NO_SUCH_ROOM.to_owned()),
+            Ok(Place::Elsewhere(route)) => {
+                if passed {
+                    return Entered::Refused(Close::Shutdown);
+                }
+                if let Some(there) = pass_on(route).await {
+                    return Entered::PassedOn(there);
+                }
+            }
+            Ok(place @ (Place::Here(_) | Place::Nowhere(_))) => {
+                match Session::join(hub, hello, &identity, via, out, place).await {
+                    Ok(session) => return Entered::Joined(Box::new(session)),
+                    Err(NoEntry::Kick(reason, message)) => return kick(reason, message),
+                    Err(NoEntry::Moving) => {}
+                }
+            }
+            // Nobody can say where the room is: the client should try again.
+            Err(Unavailable) => return Entered::Refused(Close::Shutdown),
+        }
+        let stops = tokio::time::timeout(AGAIN, hub.shutdown.cancelled()).await;
+        if stops.is_ok() || tokio::time::Instant::now() >= end {
+            return Entered::Refused(Close::Shutdown);
+        }
+    }
+}
+
 impl Session {
-    /// Verifies the hello and joins the room; on success the `welcome` is the first thing
-    /// queued in `out`. On failure, the kick to send.
-    pub async fn join(
+    /// Joins the room at `place` ([`Place::Here`] or [`Place::Nowhere`]: then this copy becomes
+    /// its home, once it is clear that the account may join).
+    async fn join(
         hub: &Arc<Hub>,
-        hello: Hello,
+        hello: &Hello,
+        identity: &Identity,
         via: Via,
-        out: Arc<Outbox>,
-    ) -> Result<Self, (KickReason, String)> {
-        let identity = hub
-            .accounts
-            .verify(hello.token.expose())
-            .await
-            .map_err(|e| (KickReason::Unauthorized, e.to_string()))?;
-        let not_found = || (KickReason::NotFound, NO_SUCH_ROOM.to_owned());
-        let room = hub.rooms.get(&hello.room).ok_or_else(not_found)?;
-        let policy = room.with_config(|c| c.organization.clone());
+        out: &Arc<Outbox>,
+        place: Place,
+    ) -> Result<Self, NoEntry> {
+        let policy = match &place {
+            Place::Here(room) => room.with_config(|c| c.organization.clone()),
+            Place::Nowhere(config) => config.organization.clone(),
+            Place::Elsewhere(_) | Place::NoRoom => return Err(NoEntry::Moving),
+        };
         let membership = hub
             .organizations
-            .membership(&identity, policy.as_ref())
+            .membership(identity, policy.as_ref())
             .await
             .map_err(|e| (KickReason::Unauthorized, e.to_string()))?;
-        if !room.with_config(|c| c.access(identity.account.uuid, membership.as_ref()).read) {
-            return Err(not_found());
+        let who = identity.account.uuid;
+        let may_join = |c: &RoomConfig| c.access(who, membership.as_ref()).read;
+        let room = match place {
+            Place::Here(room) => room,
+            Place::Nowhere(config) if may_join(&config) => {
+                match hub.take(config.id).await.map_err(|_| NoEntry::Moving)? {
+                    Place::Here(room) => room,
+                    Place::NoRoom => return Err(no_such_room()),
+                    Place::Elsewhere(_) | Place::Nowhere(_) => return Err(NoEntry::Moving),
+                }
+            }
+            _ => return Err(no_such_room()),
+        };
+        if room.has_moved() || !room.gate().open() {
+            return Err(NoEntry::Moving);
+        }
+        if !room.with_config(may_join) {
+            return Err(no_such_room());
         }
         let permit = hub
             .sessions
-            .try_acquire(identity.account.uuid)
-            .ok_or_else(|| (KickReason::TooManySessions, hub.sessions.refusal()))?;
+            .acquire(who)
+            .await
+            .map_err(|_| (KickReason::TooManySessions, hub.sessions.refusal()))?;
         let mut attempt = 0;
         let id = loop {
             attempt += 1;
-            let (config, version) = room.config_versioned().ok_or_else(not_found)?;
-            if !config
-                .access(identity.account.uuid, membership.as_ref())
-                .read
-            {
-                return Err(not_found());
+            let Some((config, version)) = room.config_versioned() else {
+                return Err(if room.has_moved() {
+                    NoEntry::Moving
+                } else {
+                    no_such_room()
+                });
+            };
+            if !may_join(&config) {
+                return Err(no_such_room());
             }
             let rendered = hub
                 .render(
@@ -362,10 +490,11 @@ impl Session {
             match room.join(request) {
                 Ok(id) => break id,
                 Err(JoinError::Stale) => continue,
-                Err(JoinError::Refused(reason, message)) => return Err((reason, message)),
+                Err(JoinError::Moved) => return Err(NoEntry::Moving),
+                Err(JoinError::Refused(reason, message)) => return Err((reason, message).into()),
             }
         };
-        let client: Option<String> = hello.client.map(|c| {
+        let client: Option<String> = hello.client.as_ref().map(|c| {
             c.chars()
                 .filter(|c| !c.is_control())
                 .take(MAX_CLIENT_NAME)
@@ -385,7 +514,7 @@ impl Session {
             ctx: Arc::new(SessionCtx {
                 room,
                 id,
-                out,
+                out: out.clone(),
                 max_frame_bytes: hub.config.max_frame_bytes,
                 reported: Mutex::new(Vec::new()),
                 closed: Mutex::new(VecDeque::new()),
@@ -396,10 +525,10 @@ impl Session {
                 max_reliable_readers: (hub.config.max_tracks_per_session as usize)
                     .saturating_mul(2),
             }),
-            account: identity.account,
+            account: identity.account.clone(),
             via,
             expires_at: identity.expires_at,
-            token: hello.token,
+            token: hello.token.clone(),
             ended: false,
             _permit: permit,
         })
@@ -611,7 +740,7 @@ impl Session {
     /// The member-left reason matching how the outbox was closed.
     pub fn left_reason(out: &Outbox) -> MemberLeftReason {
         match out.close_reason() {
-            Some(Close::Kick(..) | Close::Shutdown) => MemberLeftReason::Kicked,
+            Some(Close::Kick(..) | Close::Shutdown | Close::Lost) => MemberLeftReason::Kicked,
             Some(Close::Leave) => MemberLeftReason::Left,
             Some(Close::Disconnected) | None => MemberLeftReason::Disconnected,
         }

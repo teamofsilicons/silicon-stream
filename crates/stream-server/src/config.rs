@@ -2,7 +2,7 @@
 //! (`docs/DESIGN.md` §5). Flags win over the environment.
 
 use std::fmt;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
@@ -23,6 +23,7 @@ use silicon_stream_proto::{
 };
 
 use crate::db::DatabaseUrl;
+use crate::proof::CopySecret;
 
 /// How long a QUIC listener may withhold the stream credit the server needs to open a
 /// reliable track's stream before it is kicked `too_slow`.
@@ -38,6 +39,19 @@ pub const MAX_HTTP_CONNECTIONS: u32 = 10_000;
 
 /// Most connections one copy opens to Postgres.
 pub const DEFAULT_DATABASE_CONNECTIONS: u32 = 5;
+/// How long a copy owns its rooms after a renewal.
+pub const DEFAULT_OWNERSHIP: Duration = Duration::from_secs(8);
+/// How long a stopping copy waits for rooms with an open track.
+pub const DEFAULT_DRAIN: Duration = Duration::from_secs(600);
+/// How long rooms stand still without Postgres before they are closed.
+pub const DATABASE_LOST_AFTER: Duration = Duration::from_secs(180);
+/// How long a copy keeps a room that nobody is in.
+pub const EMPTY_ROOM_KEPT: Duration = Duration::from_secs(60);
+
+fn seconds(text: &str) -> Result<Duration, String> {
+    let seconds = text.trim().parse::<f64>().map_err(|e| e.to_string())?;
+    Duration::try_from_secs_f64(seconds).map_err(|e| e.to_string())
+}
 
 /// The Silicon Accounts app secret. `Debug` never shows it.
 #[derive(Clone, PartialEq, Eq)]
@@ -123,9 +137,32 @@ pub struct Config {
     #[arg(long, env = "STREAM_DATABASE_CONNECTIONS", default_value_t = DEFAULT_DATABASE_CONNECTIONS)]
     pub database_connections: u32,
 
-    /// Room configuration snapshot file (rooms survive restarts). Unset: rooms live in memory.
-    #[arg(long, env = "STREAM_STATE_FILE")]
-    pub state_file: Option<PathBuf>,
+    /// The secret with which copies of the server prove to each other that they are copies: at
+    /// least 32 random characters, the same for all of them. Two values with a comma between
+    /// them while it is being changed: the first one signs, both are accepted.
+    #[arg(long, env = "STREAM_COPY_SECRET", hide_env_values = true)]
+    pub copy_secret: Option<CopySecret>,
+
+    /// This copy's own address inside the cluster, where the other copies reach it.
+    #[arg(long, env = "POD_IP")]
+    pub pod_ip: Option<IpAddr>,
+
+    /// How long a copy owns its rooms after it last heard from Postgres, in seconds. It renews
+    /// that four times as often. If it dies, its rooms start on another copy after this time.
+    #[arg(long, env = "STREAM_OWNERSHIP_SECONDS", default_value = "8", value_parser = seconds)]
+    pub ownership: Duration,
+
+    /// How long a stopping copy waits for rooms with an open track, in seconds.
+    #[arg(long, env = "STREAM_DRAIN_SECONDS", default_value = "600", value_parser = seconds)]
+    pub drain: Duration,
+
+    /// How long rooms stand still without Postgres before everybody has to connect again.
+    #[arg(skip = DATABASE_LOST_AFTER)]
+    pub database_lost_after: Duration,
+
+    /// How long a copy keeps a room that nobody is in.
+    #[arg(skip = EMPTY_ROOM_KEPT)]
+    pub empty_room_kept: Duration,
 
     /// Silicon Accounts' service (HTTPS, or HTTP on this machine). The issuer tokens must carry
     /// and the keys that sign them are read from its /.well-known/openid-configuration.
@@ -241,16 +278,14 @@ pub struct Config {
     #[arg(skip = MAX_HTTP_CONNECTIONS)]
     pub max_http_connections: u32,
 
-    /// Worker threads for the async runtime [default: the number of CPUs, at most 4].
-    /// More workers rarely help a relay: measured on a 14-core host, 4 workers delivered the
-    /// same frames as 14 with 4-7x less CPU and lower latency (docs/DESIGN.md §8). Raise it
-    /// only for hosts that push hundreds of MB/s.
+    /// Worker threads for the async runtime. By itself: one for every CPU, at most 2.
+    /// More workers rarely help a relay (docs/DESIGN.md §8), and there are several copies.
     #[arg(long, env = "STREAM_WORKER_THREADS")]
     pub worker_threads: Option<usize>,
 }
 
-/// The default worker count: the number of CPUs, at most 4.
-pub const DEFAULT_MAX_WORKER_THREADS: usize = 4;
+/// The default worker count: the number of CPUs, at most 2.
+pub const DEFAULT_MAX_WORKER_THREADS: usize = 2;
 
 impl Config {
     /// The worker threads the runtime should use: `STREAM_WORKER_THREADS` when set, else the
@@ -277,7 +312,12 @@ impl Default for Config {
             dev_cert_out: PathBuf::from("./stream-dev-cert.pem"),
             database_url: None,
             database_connections: DEFAULT_DATABASE_CONNECTIONS,
-            state_file: None,
+            copy_secret: None,
+            pod_ip: None,
+            ownership: DEFAULT_OWNERSHIP,
+            drain: DEFAULT_DRAIN,
+            database_lost_after: DATABASE_LOST_AFTER,
+            empty_room_kept: EMPTY_ROOM_KEPT,
             accounts_backend_url: ACCOUNTS_BACKEND_URL.to_owned(),
             accounts_app_id: APP_ID.to_owned(),
             accounts_app_secret: None,
@@ -366,6 +406,31 @@ impl Config {
                 "Ting requires ACCOUNTS_APP_SECRET"
             );
         }
+        if !self.dev {
+            anyhow::ensure!(
+                self.database_url.is_some(),
+                "set DATABASE_URL: rooms are kept in Postgres (only STREAM_DEV=1 runs without it, with rooms in memory)"
+            );
+            anyhow::ensure!(
+                !matches!(self.public_quic_host.trim(), "" | DEFAULT_PUBLIC_QUIC_HOST),
+                "set STREAM_PUBLIC_QUIC_HOST: the name clients use for QUIC"
+            );
+        }
+        if let Some(database) = &self.database_url {
+            database.options()?;
+            self.copy_secret
+                .as_ref()
+                .context("set STREAM_COPY_SECRET: with it the copies of the server prove to each other that they are copies")?
+                .check()?;
+            anyhow::ensure!(
+                self.database_connections >= 2,
+                "STREAM_DATABASE_CONNECTIONS must be at least 2"
+            );
+            anyhow::ensure!(
+                (Duration::from_secs(2)..=Duration::from_secs(60)).contains(&self.ownership),
+                "STREAM_OWNERSHIP_SECONDS must be between 2 and 60"
+            );
+        }
         if self.tls_cert.is_none() && !self.dev {
             anyhow::bail!(
                 "no TLS certificate: set STREAM_TLS_CERT and STREAM_TLS_KEY (PEM files), or STREAM_DEV=1 for a self-signed development certificate"
@@ -435,7 +500,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn worker_threads_default_to_the_cpus_at_most_four() {
+    fn worker_threads_default_to_the_cpus_at_most_two() {
         let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
         let c = Config::default();
         assert_eq!(c.runtime_workers(), cpus.min(DEFAULT_MAX_WORKER_THREADS));
@@ -548,6 +613,44 @@ mod tests {
             let e = format!("{:#}", c.validate().unwrap_err());
             assert!(e.contains("SILICON_CONTACTS_BACKEND_URL"), "{e}");
         }
+    }
+
+    #[test]
+    fn a_real_service_needs_its_database_secret_and_quic_name() {
+        let dir = PathBuf::from("/tls");
+        let good = Config {
+            database_url: Some(DatabaseUrl::new("postgres://db.example/stream")),
+            copy_secret: Some("made-up-secret-for-this-test-0001".parse().unwrap()),
+            public_quic_host: "quic.stream.example".into(),
+            tls_cert: Some(dir.join("cert.pem")),
+            tls_key: Some(dir.join("key.pem")),
+            ..Config::default()
+        };
+        good.validate().unwrap();
+        let missing = |name: &str, c: Config| {
+            let e = format!("{:#}", c.validate().unwrap_err());
+            assert!(e.contains(name), "{name}: {e}");
+        };
+        let mut c = good.clone();
+        c.database_url = None;
+        missing("DATABASE_URL", c);
+        let mut c = good.clone();
+        c.copy_secret = None;
+        missing("STREAM_COPY_SECRET", c.clone());
+        c.copy_secret = Some("short".parse().unwrap());
+        missing("STREAM_COPY_SECRET", c);
+        let mut c = good.clone();
+        c.public_quic_host = DEFAULT_PUBLIC_QUIC_HOST.into();
+        missing("STREAM_PUBLIC_QUIC_HOST", c);
+        let mut c = good.clone();
+        c.ownership = Duration::from_millis(100);
+        missing("STREAM_OWNERSHIP_SECONDS", c);
+        // The defaults of the command line are those of the code.
+        let c = Config::try_parse_from(["stream-server", "--drain", "1.5"]).unwrap();
+        assert_eq!(c.drain, Duration::from_millis(1500));
+        assert_eq!(c.ownership, DEFAULT_OWNERSHIP);
+        let c = Config::try_parse_from(["stream-server"]).unwrap();
+        assert_eq!(c.drain, DEFAULT_DRAIN);
     }
 
     #[test]

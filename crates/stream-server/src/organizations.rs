@@ -58,6 +58,13 @@ impl Membership {
     }
 }
 impl Context {
+    /// The ids of the account's organizations.
+    pub fn organization_ids(&self) -> Vec<String> {
+        self.organizations
+            .iter()
+            .map(|o| o.org_id.clone())
+            .collect()
+    }
     pub fn membership(&self, org: &str) -> Option<Membership> {
         let row = self.organizations.iter().find(|o| o.org_id == org)?;
         if !self.groups.contains(&format!("organization:{org}")) {

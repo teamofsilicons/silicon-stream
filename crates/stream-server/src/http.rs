@@ -24,12 +24,12 @@ use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use futures::StreamExt;
 use serde::Deserialize;
 use silicon_stream_proto::{
     AccountRef, AccountSelector, ApiError, ApiErrorBody, Meta, Mode, ProtoError, Room, RoomList,
-    Rule, RuleSpec, SendReceipt, codes, validate_content_type, validate_room_name,
+    RoomLive, Rule, RuleSpec, SendReceipt, codes, validate_content_type, validate_room_name,
     validate_track_name,
 };
 use time::OffsetDateTime;
@@ -38,12 +38,15 @@ use tower_http::trace::{DefaultOnFailure, TraceLayer};
 use uuid::Uuid;
 
 use crate::accounts::{AuthError, Identity, LookupError};
+use crate::cluster::Place;
 use crate::hub::Hub;
-use crate::live::{HttpSend, LiveRoom, NO_SUCH_ROOM, Refusal};
-use crate::rooms::{Acct, InsertError, RoomConfig};
+use crate::live::{HttpSend, LiveRoom, NO_SUCH_ROOM, NOT_HOME, Refusal};
+use crate::pass_http::PassedOn;
+use crate::place::counts;
+use crate::rooms::{Acct, RoomConfig};
 
 /// Largest JSON request body (a rule may list 1000 accounts).
-const JSON_BODY_LIMIT: usize = 256 * 1024;
+pub(crate) const JSON_BODY_LIMIT: usize = 256 * 1024;
 /// Rule entries resolved against Silicon Accounts at once.
 const RESOLVE_CONCURRENCY: usize = 8;
 /// How long browsers may cache a CORS preflight answer.
@@ -84,6 +87,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
             }),
         )
         .route("/healthz", get(|| async { "ok" }))
+        .route("/readyz", get(ready))
         .route("/v1/meta", get(meta))
         .route("/v1/me", get(me))
         .route("/v1/organizations", get(crate::organizations::list))
@@ -97,6 +101,11 @@ pub fn router(hub: Arc<Hub>) -> Router {
         )
         .route("/v1/rooms/{room}/send", post(send))
         .route("/v1/rooms/{room}/ws", get(websocket))
+        // Innermost: what another copy has to answer goes there from here.
+        .route_layer(axum::middleware::from_fn_with_state(
+            hub.clone(),
+            crate::pass_http::route,
+        ))
         .fallback(|| async {
             Failure::new(StatusCode::NOT_FOUND, codes::NOT_FOUND, "No such API path.")
                 .hint("The API lives under /v1; see GET /v1/meta.")
@@ -113,10 +122,18 @@ pub fn router(hub: Arc<Hub>) -> Router {
             hub.clone(),
             body_deadline,
         ))
-        .layer(axum::middleware::from_fn(
-            |request: Request, next: Next| async move {
+        .layer(axum::middleware::from_fn_with_state(
+            hub.clone(),
+            |State(hub): Shared, request: Request, next: Next| async move {
                 let private = request.headers().contains_key(header::AUTHORIZATION);
                 let mut response = next.run(request).await;
+                if hub.cluster.as_ref().is_some_and(|c| c.is_draining()) {
+                    // This copy is stopping: the next request should go to another one.
+                    response.headers_mut().insert(
+                        header::CONNECTION,
+                        axum::http::HeaderValue::from_static("close"),
+                    );
+                }
                 if private {
                     response.headers_mut().insert(
                         header::CACHE_CONTROL,
@@ -154,7 +171,7 @@ fn cors() -> CorsLayer {
 
 /// A request body that did not arrive in time (the error its reads fail with).
 #[derive(Debug)]
-struct BodyTimeout(Duration);
+pub(crate) struct BodyTimeout(Duration);
 
 impl std::fmt::Display for BodyTimeout {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -199,7 +216,9 @@ fn deadline_body(body: Body, limit: Duration) -> Body {
 }
 
 /// The [`BodyTimeout`] somewhere in `error`'s chain, if the error is one.
-fn body_timeout<'a>(error: &'a (dyn std::error::Error + 'static)) -> Option<&'a BodyTimeout> {
+pub(crate) fn body_timeout<'a>(
+    error: &'a (dyn std::error::Error + 'static),
+) -> Option<&'a BodyTimeout> {
     let mut next = Some(error);
     while let Some(e) = next {
         if let Some(timeout) = e.downcast_ref::<BodyTimeout>() {
@@ -239,6 +258,11 @@ impl Failure {
         self.status == StatusCode::NOT_FOUND
     }
 
+    /// Another copy has to answer ([`Failure::moved`]).
+    pub(crate) fn is_moved(&self) -> bool {
+        self.status == StatusCode::MISDIRECTED_REQUEST
+    }
+
     pub(crate) fn code(&self) -> &str {
         &self.error.code
     }
@@ -247,15 +271,24 @@ impl Failure {
         Self::new(StatusCode::NOT_FOUND, codes::NOT_FOUND, NO_SUCH_ROOM)
     }
 
-    /// The server is shutting down and takes no more room changes; the state file holds
-    /// every change answered before this.
-    fn shutting_down() -> Self {
+    /// The server is shutting down and takes no more room changes.
+    pub(crate) fn shutting_down() -> Self {
         Self::new(
             StatusCode::SERVICE_UNAVAILABLE,
             codes::SERVER_SHUTDOWN,
             "The server is shutting down; nothing was changed (rooms are kept).",
         )
         .hint("Try again in a moment.")
+    }
+
+    /// Another copy runs this room. Only copies see this answer: the one that got the request
+    /// looks for the room again.
+    pub(crate) fn moved() -> Self {
+        Self::new(
+            StatusCode::MISDIRECTED_REQUEST,
+            NOT_HOME,
+            "Another copy of the server runs this room.",
+        )
     }
 
     fn bad_request(code: &str, message: impl Into<String>) -> Self {
@@ -268,6 +301,7 @@ impl Failure {
 
     fn refusal(r: Refusal) -> Self {
         let status = match r.code {
+            NOT_HOME => return Self::moved(),
             codes::NOT_FOUND => StatusCode::NOT_FOUND,
             codes::SEND_NOT_ALLOWED => StatusCode::FORBIDDEN,
             codes::ROOM_FULL
@@ -280,7 +314,7 @@ impl Failure {
     }
 
     /// The request body did not arrive in time.
-    fn body_timeout(timeout: &BodyTimeout) -> Self {
+    pub(crate) fn body_timeout(timeout: &BodyTimeout) -> Self {
         Self::new(
             StatusCode::REQUEST_TIMEOUT,
             codes::INVALID_REQUEST,
@@ -348,6 +382,10 @@ impl FromRequestParts<Arc<Hub>> for Identity {
     type Rejection = Failure;
 
     async fn from_request_parts(parts: &mut Parts, hub: &Arc<Hub>) -> Answer<Self> {
+        // Already verified on the way here (`pass_http::route`).
+        if let Some(verified) = parts.extensions.get::<Self>() {
+            return Ok(verified.clone());
+        }
         let token = bearer(&parts.headers).ok_or_else(|| {
             Failure::new(
                 StatusCode::UNAUTHORIZED,
@@ -360,51 +398,88 @@ impl FromRequestParts<Arc<Hub>> for Identity {
     }
 }
 
-fn room_id(raw: &str) -> Answer<Uuid> {
+pub(crate) fn room_id(raw: &str) -> Answer<Uuid> {
     Uuid::try_parse(raw).map_err(|_| Failure::not_found())
+}
+
+/// A room the caller may join; the live room only if somebody is in it (or was just now).
+pub(crate) struct Joinable {
+    pub room: Option<Arc<LiveRoom>>,
+    pub config: RoomConfig,
+    pub membership: Option<crate::organizations::Membership>,
 }
 
 /// A room the caller may join, with its configuration; 404 otherwise. During shutdown
 /// every room is closed, which must not read as "no such room": 503 `server_shutdown`.
-pub(crate) async fn joinable(
-    hub: &Hub,
-    raw: &str,
-    me: &Identity,
-) -> Answer<(
-    Arc<LiveRoom>,
-    RoomConfig,
-    Option<crate::organizations::Membership>,
-)> {
+pub(crate) async fn joinable(hub: &Hub, raw: &str, me: &Identity) -> Answer<Joinable> {
     if hub.shutdown.is_cancelled() {
         return Err(Failure::shutting_down());
     }
-    let room = hub
-        .rooms
-        .get(&room_id(raw)?)
-        .ok_or_else(Failure::not_found)?;
-    let policy = room.with_config(|c| c.organization.clone());
-    let membership = hub.organizations.membership(me, policy.as_ref()).await?;
-    let (config, _) = room.config_versioned().ok_or_else(Failure::not_found)?;
+    let (room, config) = match hub.find(room_id(raw)?).await? {
+        Place::Here(room) => {
+            let config = room.config();
+            (Some(room), config)
+        }
+        Place::Nowhere(config) => (None, config),
+        Place::Elsewhere(_) => return Err(Failure::moved()),
+        Place::NoRoom => return Err(Failure::not_found()),
+    };
+    let membership = hub
+        .organizations
+        .membership(me, config.organization.as_ref())
+        .await?;
+    // The live room may have changed (or be gone) meanwhile.
+    let config = match &room {
+        Some(room) => match room.config_versioned() {
+            Some((config, _)) => config,
+            None if room.has_moved() => return Err(Failure::moved()),
+            None => return Err(Failure::not_found()),
+        },
+        None => config,
+    };
     if !config.access(me.account.uuid, membership.as_ref()).read {
         return Err(Failure::not_found());
     }
-    Ok((room, config, membership))
+    Ok(Joinable {
+        room,
+        config,
+        membership,
+    })
 }
 
-pub(crate) async fn owned(
-    hub: &Hub,
-    raw: &str,
-    me: &Identity,
-) -> Answer<(Arc<LiveRoom>, RoomConfig)> {
-    let (room, config, membership) = joinable(hub, raw, me).await?;
-    if !config.access(me.account.uuid, membership.as_ref()).manage {
+/// Whether the caller may see a room that another copy runs, by the saved settings.
+pub(crate) async fn joinable_elsewhere(hub: &Hub, id: Uuid, me: &Identity) -> Answer<RoomConfig> {
+    let Some(cluster) = &hub.cluster else {
+        return Err(Failure::not_found());
+    };
+    let found = cluster.store().look(id).await;
+    let config = found
+        .map_err(crate::cluster::Unavailable::from)?
+        .ok_or_else(Failure::not_found)?
+        .config;
+    let membership = hub
+        .organizations
+        .membership(me, config.organization.as_ref())
+        .await?;
+    if !config.access(me.account.uuid, membership.as_ref()).read {
+        return Err(Failure::not_found());
+    }
+    Ok(config)
+}
+
+pub(crate) async fn owned(hub: &Hub, raw: &str, me: &Identity) -> Answer<Joinable> {
+    let found = joinable(hub, raw, me).await?;
+    let access = found
+        .config
+        .access(me.account.uuid, found.membership.as_ref());
+    if !access.manage {
         return Err(Failure::new(
             StatusCode::FORBIDDEN,
             codes::FORBIDDEN,
             "Only the room owner or its organization administrators can manage this room.",
         ));
     }
-    Ok((room, config))
+    Ok(found)
 }
 
 /// `POST /v1/rooms` and `PATCH /v1/rooms/{room}` bodies, read loosely so a bad rule is
@@ -528,6 +603,17 @@ async fn meta(State(hub): Shared) -> Json<Meta> {
     Json(hub.meta.clone())
 }
 
+/// Whether this copy can take work: `/healthz` says that it runs, this that Postgres answers
+/// and that it is not stopping.
+async fn ready(State(hub): Shared) -> (StatusCode, &'static str) {
+    let ready = !hub.shutdown.is_cancelled() && hub.cluster.as_ref().is_none_or(|c| c.is_ready());
+    if ready {
+        (StatusCode::OK, "ready")
+    } else {
+        (StatusCode::SERVICE_UNAVAILABLE, "not ready")
+    }
+}
+
 async fn me(me: Identity) -> Json<AccountRef> {
     Json(me.account)
 }
@@ -557,22 +643,9 @@ async fn create_room(
         created_at: now,
         updated_at: now,
     };
-    let max = hub.config.max_rooms_per_owner;
-    let room = hub
-        .rooms
-        .insert(config.clone(), Some(max))
-        .map_err(|e| match e {
-            InsertError::TooManyRooms => Failure::new(
-                StatusCode::CONFLICT,
-                codes::TOO_MANY_ROOMS,
-                format!("You already own {max} rooms, the most one account may own."),
-            )
-            .hint("Delete rooms you no longer need (DELETE /v1/rooms/{room})."),
-            InsertError::Closed => Failure::shutting_down(),
-        })?;
-    hub.saver.request();
+    let config = hub.create(config).await?;
     tracing::info!(room = %config.id, owner = %me.account, "room created");
-    let view = hub.render(&config, room.live_counts()).await;
+    let view = hub.render(&config, counts(None)).await;
     Ok((StatusCode::CREATED, Json(view)))
 }
 
@@ -603,53 +676,49 @@ async fn list_rooms(
     if hub.shutdown.is_cancelled() {
         return Err(Failure::shutting_down());
     }
-    let mut listed = hub.rooms.owned_by(&me.account.uuid);
+    let mut listed = hub.owned_by(&me.account.uuid).await?;
     if shared {
-        listed.extend(hub.rooms.shared_with(&me.account.uuid));
-    }
-    if shared {
-        let candidates: Vec<_> = hub
-            .rooms
-            .all()
-            .into_iter()
-            .filter(|r| r.with_config(|c| c.organization.is_some()))
-            .collect();
-        if !candidates.is_empty() {
+        listed.extend(hub.shared_with(&me.account.uuid).await?);
+        if hub.organizations_have_rooms().await? {
             let context = hub.organizations.context(&me).await?;
-            listed.extend(candidates.into_iter().filter(|r| {
-                r.with_config(|c| {
-                    let affiliation = c
-                        .organization
-                        .as_ref()
-                        .and_then(|org| context.membership(&org.id));
-                    c.access(me.account.uuid, affiliation.as_ref()).read
-                })
+            let rooms = hub
+                .rooms_of_organizations(context.organization_ids())
+                .await?;
+            listed.extend(rooms.into_iter().filter(|(config, ..)| {
+                let affiliation = config
+                    .organization
+                    .as_ref()
+                    .and_then(|org| context.membership(&org.id));
+                config.access(me.account.uuid, affiliation.as_ref()).read
             }));
         }
     }
-    let rooms: Vec<(RoomConfig, silicon_stream_proto::RoomLive)> = listed
-        .iter()
-        .filter_map(|room| Some((room.config_versioned()?.0, room.live_counts())))
-        .collect();
     let ids = hub
         .accounts
         .current(
-            rooms
+            listed
                 .iter()
-                .flat_map(|(config, _)| config.accounts())
+                .flat_map(|(config, ..)| config.accounts())
                 .collect::<Vec<_>>(),
         )
         .await;
-    let rooms = rooms
+    let rooms = listed
         .into_iter()
-        .map(|(config, live)| config.render(&ids, live))
+        .map(|(config, members, tracks)| config.render(&ids, RoomLive::Counts { members, tracks }))
         .collect();
     Ok(Json(RoomList { rooms }))
 }
 
 async fn get_room(State(hub): Shared, me: Identity, Path(raw): Path<String>) -> Answer<Json<Room>> {
-    let (room, config, _) = joinable(&hub, &raw, &me).await?;
-    Ok(Json(hub.render(&config, room.live_full()).await))
+    let found = joinable(&hub, &raw, &me).await?;
+    let live = found.room.map_or_else(
+        || RoomLive::Full {
+            members: Vec::new(),
+            tracks: Vec::new(),
+        },
+        |room| room.live_full(),
+    );
+    Ok(Json(hub.render(&found.config, live).await))
 }
 
 async fn update_room(
@@ -658,7 +727,7 @@ async fn update_room(
     Path(raw): Path<String>,
     body: Result<Json<RoomBody>, JsonRejection>,
 ) -> Answer<Json<Room>> {
-    let (room, config) = owned(&hub, &raw, &me).await?;
+    let Joinable { room, config, .. } = owned(&hub, &raw, &me).await?;
     let Json(body) = body.map_err(|e| Failure::json(&e))?;
     let organization = body.organization.clone();
     let change = room_change(&hub, body).await?;
@@ -683,8 +752,8 @@ async fn update_room(
     {
         config
     } else {
-        let updated = room
-            .reconfigure(|c| {
+        let updated = hub
+            .change(config.id, move |c| {
                 if let Some(policy) = organization {
                     c.organization = Some(policy);
                 }
@@ -698,12 +767,11 @@ async fn update_room(
                     c.send = send;
                 }
             })
-            .ok_or_else(Failure::not_found)?;
-        hub.saver.request();
+            .await?;
         tracing::info!(room = %updated.id, "room updated");
         updated
     };
-    Ok(Json(hub.render(&config, room.live_counts()).await))
+    Ok(Json(hub.render(&config, counts(room.as_ref())).await))
 }
 
 async fn delete_room(
@@ -711,13 +779,9 @@ async fn delete_room(
     me: Identity,
     Path(raw): Path<String>,
 ) -> Answer<StatusCode> {
-    let (room, _) = owned(&hub, &raw, &me).await?;
-    hub.rooms
-        .remove(&room.id())
-        .map_err(|_| Failure::shutting_down())?;
-    room.delete();
-    hub.saver.request();
-    tracing::info!(room = %room.id(), "room deleted");
+    let found = owned(&hub, &raw, &me).await?;
+    hub.delete(found.config.id).await?;
+    tracing::info!(room = %found.config.id, "room deleted");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -758,7 +822,11 @@ async fn send(
             Some(value.to_owned())
         }
     };
-    let (room, config, membership) = joinable(&hub, &raw, &me).await?;
+    let Joinable {
+        room,
+        config,
+        membership,
+    } = joinable(&hub, &raw, &me).await?;
     if !config.access(me.account.uuid, membership.as_ref()).write {
         return Err(Failure::new(
             StatusCode::FORBIDDEN,
@@ -788,6 +856,20 @@ async fn send(
             Some(timeout) => Failure::body_timeout(timeout),
             None => too_large(),
         })?;
+    let room = match room {
+        Some(room) => room,
+        None => match hub.take(config.id).await? {
+            Place::Here(room) => room,
+            Place::Elsewhere(_) | Place::Nowhere(_) => return Err(Failure::moved()),
+            Place::NoRoom => return Err(Failure::not_found()),
+        },
+    };
+    // Its place among the sessions of the account, over all copies.
+    let permit = if hub.cluster.is_some() && !room.has_http_session(&me.account.uuid) {
+        Some(hub.sessions.acquire(me.account.uuid).await)
+    } else {
+        None
+    };
     let sent = room
         .http_send(HttpSend {
             membership,
@@ -799,6 +881,7 @@ async fn send(
             max_members: hub.config.max_members,
             max_tracks: hub.config.max_tracks_per_session,
             sessions: hub.sessions.clone(),
+            permit,
         })
         .map_err(Failure::refusal)?;
     hub.http_room_active(room.id());
@@ -814,6 +897,7 @@ async fn send(
 async fn websocket(
     State(hub): Shared,
     Path(raw): Path<String>,
+    passed: Option<Extension<PassedOn>>,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
     let room = match room_id(&raw) {
@@ -842,7 +926,7 @@ async fn websocket(
         .hint("Try again in a moment.")
         .into_response();
     };
-    crate::ws::upgrade(hub, upgrade, room, slot)
+    crate::ws::upgrade(hub, upgrade, room, slot, passed.is_some())
 }
 
 #[cfg(test)]

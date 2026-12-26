@@ -11,6 +11,7 @@ use silicon_stream_proto::{AccountKind, AccountRef, Room, RoomLive, Rule};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::lease::Lease;
 use crate::live::LiveRoom;
 use crate::sync::{read, write};
 
@@ -32,7 +33,7 @@ impl From<&AccountRef> for Acct {
     }
 }
 
-/// A room's configuration: what `STREAM_STATE_FILE` holds.
+/// A room's configuration: what Postgres holds in `rooms.config`, and what the old state file held.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomConfig {
     /// UUIDv7.
@@ -172,25 +173,49 @@ impl RoomConfig {
 struct Rooms {
     by_id: HashMap<Uuid, Arc<LiveRoom>>,
     by_owner: HashMap<OwnerKey, BTreeSet<Uuid>>,
-    /// Set at shutdown: rooms are no longer added or removed, so the last state snapshot
-    /// holds every change that was answered with success.
+    /// Set at shutdown: rooms are no longer added or removed.
     closed: bool,
 }
 
-/// All rooms, by id and by owner.
-#[derive(Default)]
+/// The rooms this copy runs, by id and by owner. In development mode without a database: all.
 pub struct Registry {
     rooms: RwLock<Rooms>,
+    /// How long they are its own.
+    lease: Arc<Lease>,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self::new(Arc::new(Lease::forever()))
+    }
 }
 
 impl Registry {
+    /// No rooms yet; those to come are this copy's own as long as `lease` is valid.
+    pub fn new(lease: Arc<Lease>) -> Self {
+        Self {
+            rooms: RwLock::default(),
+            lease,
+        }
+    }
+
+    /// Stops running `room` here, if this very room is still the one listed.
+    pub fn forget(&self, room: &Arc<LiveRoom>) {
+        let same = self
+            .get(&room.id())
+            .is_some_and(|listed| Arc::ptr_eq(&listed, room));
+        if same {
+            let _ = self.remove(&room.id());
+        }
+    }
+
     /// A room by id.
     pub fn get(&self, id: &Uuid) -> Option<Arc<LiveRoom>> {
         read(&self.rooms).by_id.get(id).cloned()
     }
 
-    /// Adds a room unless its owner has `max_per_owner` rooms already (`None` = no limit,
-    /// used when loading the state file) or the registry is closed.
+    /// Adds a room unless its owner has `max_per_owner` rooms already (`None` = no limit, for
+    /// rooms that exist already) or the registry is closed.
     pub fn insert(
         &self,
         config: RoomConfig,
@@ -206,7 +231,7 @@ impl Registry {
             return Err(InsertError::TooManyRooms);
         }
         let id = config.id;
-        let room = Arc::new(LiveRoom::new(config));
+        let room = Arc::new(LiveRoom::owned(config, self.lease.clone()));
         rooms.by_id.insert(id, room.clone());
         rooms.by_owner.entry(owner).or_default().insert(id);
         Ok(room)
@@ -232,8 +257,7 @@ impl Registry {
         Ok(Some(room))
     }
 
-    /// Stops taking changes (shutdown): later inserts and removes fail. Every change made
-    /// before is in the next [`Registry::configs`].
+    /// Stops taking changes (shutdown): later inserts and removes fail.
     pub fn close(&self) {
         write(&self.rooms).closed = true;
     }
@@ -269,12 +293,13 @@ impl Registry {
         shared
     }
 
-    /// Every room (for snapshots and shutdown).
+    /// Every room.
     pub fn all(&self) -> Vec<Arc<LiveRoom>> {
         read(&self.rooms).by_id.values().cloned().collect()
     }
 
     /// Every room's configuration, ordered by id.
+    #[cfg(test)]
     pub fn configs(&self) -> Vec<RoomConfig> {
         let mut configs: Vec<RoomConfig> = self.all().iter().map(|r| r.config()).collect();
         configs.sort_by_key(|c| c.id);

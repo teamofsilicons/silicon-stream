@@ -36,9 +36,10 @@ CREATE TABLE copies (
     id uuid PRIMARY KEY,
     -- Where the other copies reach it, inside the cluster (address:port).
     http_addr text NOT NULL,
-    quic_addr text NOT NULL,
+    quic_addr text,
     -- SHA-256 of the certificate it shows to other copies over QUIC. Made new at every start.
-    certificate_sha256 bytea NOT NULL,
+    -- Both are missing for a copy that runs without QUIC (`STREAM_QUIC=off`).
+    certificate_sha256 bytea,
     -- It is stopping and takes no new rooms.
     draining boolean NOT NULL DEFAULT false,
     started_at timestamptz NOT NULL DEFAULT now(),
@@ -46,7 +47,8 @@ CREATE TABLE copies (
     -- every two seconds. Another copy may take its rooms only after this moment; the copy itself
     -- stops sending a little earlier. Renewing and taking over both lock this row.
     valid_until timestamptz NOT NULL,
-    CONSTRAINT copies_certificate_sha256_length CHECK (octet_length(certificate_sha256) = 32)
+    CONSTRAINT copies_certificate_sha256_length CHECK (octet_length(certificate_sha256) = 32),
+    CONSTRAINT copies_quic CHECK ((quic_addr IS NULL) = (certificate_sha256 IS NULL))
 );
 
 -- The home copy of each room with people in it. All live work for the room happens there.

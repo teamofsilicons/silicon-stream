@@ -1,6 +1,6 @@
 //! Starting and stopping the server.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,12 +8,18 @@ use anyhow::Context;
 use quinn::VarInt;
 use silicon_stream_proto::{ALPN_STR, Meta, QUIC_CLOSE_NORMAL, QuicInfo, WS_PATH};
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use crate::accounts::Accounts;
+use crate::cluster::{Cluster, Parts};
 use crate::config::Config;
-use crate::hub::Hub;
+use crate::db::{self, DatabaseUrl};
+use crate::hub::{AccountSessions, Hub};
+use crate::lease::Lease;
 use crate::rooms::Registry;
-use crate::state::{self, Saver};
+use crate::socket::Wakefulness;
+use crate::store::{Peer, PeerQuic, Store};
 use crate::{SERVER_SHUTDOWN, VERSION, http, listener, quic, tls};
 
 /// How long shutdown waits for sessions to say goodbye.
@@ -27,26 +33,23 @@ pub struct RunningServer {
     dev_cert_pem: Option<String>,
     endpoint: quinn::Endpoint,
     http: JoinHandle<()>,
+    /// Ends the renewal of this copy's rooms, the very last thing.
+    keeping: CancellationToken,
 }
 
-/// Validates the configuration, loads the state file, binds HTTP and QUIC and starts
-/// serving. Silicon Accounts is not contacted until the first token arrives.
+/// Validates the configuration, binds HTTP and QUIC, joins the other copies (Postgres) and
+/// starts serving. Silicon Accounts is not contacted until the first token arrives.
 pub async fn start(config: Config) -> anyhow::Result<RunningServer> {
     config.validate()?;
-    let rooms = Arc::new(Registry::default());
-    if let Some(path) = &config.state_file {
-        let configs = state::load(path)?;
-        let count = configs.len();
-        for room in configs {
-            // Rooms already exist: the per-owner limit only applies to new ones.
-            let _ = rooms.insert(room, None);
-        }
-        tracing::info!(rooms = count, path = %path.display(), "loaded the room state");
-    }
     let identity = tls::load_identity(&config)?;
     let dev_cert_pem = identity.dev_pem.clone();
     let certs = Arc::new(tls::CertStore::new(&config, identity)?);
-    let endpoint = quic::endpoint(&config, certs.clone())?;
+    let lease = Arc::new(match &config.database_url {
+        Some(_) => Lease::over(),
+        None => Lease::forever(),
+    });
+    let awake = Arc::new(Wakefulness::new(lease.clone()));
+    let endpoint = quic::endpoint(&config, certs.clone(), awake.clone())?;
     let quic_addr = endpoint.local_addr().context("reading the QUIC address")?;
     let listener = tokio::net::TcpListener::bind(config.http_addr)
         .await
@@ -70,18 +73,38 @@ pub async fn start(config: Config) -> anyhow::Result<RunningServer> {
             "ACCOUNTS_APP_SECRET is not set: authenticated requests will return accounts_unavailable until introspection is configured"
         );
     }
-    let saver = Arc::new(Saver::new(config.state_file.clone(), rooms.clone()));
     let ting = crate::ting::Ting::new(&config)?;
+    let (rooms, sessions, cluster) = match &config.database_url {
+        Some(url) => {
+            let ip = own_ip(&config, url)?;
+            let me = Peer {
+                id: Uuid::new_v4(),
+                http: SocketAddr::new(ip, http_addr.port()),
+                quic: Some(PeerQuic {
+                    addr: SocketAddr::new(ip, quic_addr.port()),
+                    certificate: certs.fingerprint(),
+                }),
+                left: Duration::ZERO,
+            };
+            let cluster = join(&config, url, me, lease, Some(endpoint.clone())).await?;
+            (cluster.rooms(), cluster.sessions(), Some(Arc::new(cluster)))
+        }
+        None => {
+            tracing::warn!("no DATABASE_URL: rooms live in memory and are gone after a restart");
+            let sessions = AccountSessions::new(config.max_sessions_per_account);
+            (Arc::new(Registry::default()), Arc::new(sessions), None)
+        }
+    };
     let hub = Arc::new(Hub::new(
-        config,
-        accounts,
-        rooms,
-        saver.clone(),
-        meta,
-        ting,
+        config, accounts, rooms, sessions, cluster, meta, ting,
     )?);
 
-    tokio::spawn(saver.run(hub.shutdown.clone()));
+    let keeping = CancellationToken::new();
+    if let Some(cluster) = &hub.cluster {
+        tokio::spawn(cluster.clone().keep(keeping.clone()));
+        tokio::spawn(hub.sessions.clone().share(keeping.clone()));
+        tokio::spawn(awake.watch(keeping.clone()));
+    }
     tokio::spawn(certs.watch(tls::RELOAD_CHECK, hub.shutdown.clone()));
     tokio::spawn(hub.clone().sweep_http());
     tokio::spawn(quic::serve(hub.clone(), endpoint.clone()));
@@ -92,6 +115,7 @@ pub async fn start(config: Config) -> anyhow::Result<RunningServer> {
         quic = %quic_addr,
         version = VERSION,
         accounts = %hub.meta.accounts_url,
+        copy = hub.cluster.as_ref().map(|c| c.id().to_string()),
         "silicon stream server listening"
     );
     Ok(RunningServer {
@@ -101,7 +125,66 @@ pub async fn start(config: Config) -> anyhow::Result<RunningServer> {
         dev_cert_pem,
         endpoint,
         http,
+        keeping,
     })
+}
+
+/// Connects to Postgres and makes this copy known to the others.
+async fn join(
+    config: &Config,
+    url: &DatabaseUrl,
+    me: Peer,
+    lease: Arc<Lease>,
+    endpoint: Option<quinn::Endpoint>,
+) -> anyhow::Result<Cluster> {
+    let secret = config
+        .copy_secret
+        .clone()
+        .context("STREAM_COPY_SECRET is not set")?;
+    // One connection only says that this copy is alive, whatever else goes on.
+    let pool = db::connect(url, config.database_connections - 1).await?;
+    let own = db::connect(url, 1).await?;
+    anyhow::ensure!(
+        db::migrated(&pool).await?,
+        "the tables are not up to date: run `stream-server migrate` first"
+    );
+    let store = Store::new(pool, own);
+    let sessions =
+        AccountSessions::over_all_copies(config.max_sessions_per_account, store.clone(), me.id);
+    tracing::info!(copy = %me.id, http = %me.http, quic = ?me.quic.map(|quic| quic.addr), "this copy's address for the others");
+    Cluster::join(Parts {
+        store,
+        me,
+        lease_time: config.ownership,
+        lost_after: config.database_lost_after,
+        keep_empty: config.empty_room_kept,
+        secret,
+        rooms: Arc::new(Registry::new(lease.clone())),
+        lease,
+        sessions: Arc::new(sessions),
+        endpoint,
+    })
+    .await
+}
+
+/// Where the other copies reach this one: `POD_IP`, else the address HTTP listens on, else the
+/// one this machine uses to reach Postgres.
+fn own_ip(config: &Config, url: &DatabaseUrl) -> anyhow::Result<IpAddr> {
+    if let Some(ip) = config.pod_ip {
+        return Ok(ip);
+    }
+    if !config.http_addr.ip().is_unspecified() {
+        return Ok(config.http_addr.ip());
+    }
+    let options = url.options()?;
+    // Nothing is sent: connecting a UDP socket only chooses the way.
+    let ip = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+        .and_then(|socket| {
+            socket.connect((options.get_host(), options.get_port()))?;
+            socket.local_addr()
+        })
+        .map(|addr| addr.ip());
+    ip.context("finding this copy's own address (set POD_IP)")
 }
 
 impl RunningServer {
@@ -120,14 +203,18 @@ impl RunningServer {
         self.dev_cert_pem.as_deref()
     }
 
-    /// Stops accepting, stops taking room changes, closes every session (they get `error`
-    /// `server_shutdown`, then a close), writes the state file and stops the listeners.
+    /// With other copies: first gives its rooms away, those with an open track when that ends
+    /// or after `STREAM_DRAIN_SECONDS`. Then stops accepting, stops taking room changes, closes
+    /// every session that is left (they get `error` `server_shutdown`, then a close) and stops
+    /// the listeners.
     pub async fn shutdown(self) {
         tracing::info!("shutting down");
+        if let Some(cluster) = &self.hub.cluster {
+            cluster.drain(self.hub.config.drain).await;
+        }
         self.hub.shutdown.cancel();
         // From here on, room creation and deletion answer 503 `server_shutdown`, and a closed
-        // room refuses reconfiguration: the one snapshot below then holds every change that
-        // was answered with success, even for requests still in flight now.
+        // room refuses reconfiguration.
         self.hub.rooms.close();
         for room in self.hub.rooms.all() {
             room.shutdown();
@@ -139,8 +226,9 @@ impl RunningServer {
         {
             tracing::warn!("some sessions did not finish in time");
         }
-        if let Err(e) = self.hub.saver.flush().await {
-            tracing::error!(error = %format!("{e:#}"), "writing the state file failed");
+        self.keeping.cancel();
+        if let Some(cluster) = &self.hub.cluster {
+            cluster.leave().await;
         }
         self.endpoint.close(
             VarInt::from_u32(QUIC_CLOSE_NORMAL),

@@ -34,11 +34,13 @@ use crate::config::Config;
 use crate::hub::Hub;
 use crate::live::{Dropped, Inbound, Src};
 use crate::outbox::{Close, Item, Lossy, Next, Outbox, Wire};
-use crate::session::{Flow, Hello, Session, SessionCtx, StreamGuard};
+use crate::pass_quic;
+use crate::session::{Entered, Flow, Hello, Session, SessionCtx, StreamGuard, enter};
+use crate::socket::Wakefulness;
 use crate::tls;
 
 /// How long the writer tries to deliver its last message (`kicked`) before closing.
-const LAST_WORD: Duration = Duration::from_secs(1);
+pub(crate) const LAST_WORD: Duration = Duration::from_secs(1);
 /// Concurrent uni streams a joined client may open (one per reliable track it sends on, plus
 /// a few for lossy frames too big for a datagram). Comfortably above
 /// `max_tracks_per_session`; granted only after `hello` is accepted (see
@@ -56,7 +58,7 @@ const PRE_HELLO_RECEIVE_WINDOW: u64 = 128 * 1024;
 /// `max_frame_bytes` is.
 const MIN_RECEIVE_WINDOW: u64 = 1024 * 1024;
 /// Application code used to stop a stream the server will not read.
-const STOP_REJECTED: VarInt = VarInt::from_u32(1);
+pub(crate) const STOP_REJECTED: VarInt = VarInt::from_u32(1);
 /// Control messages decoded ahead of the connection task.
 const CONTROL_BACKLOG: usize = 8;
 /// Longest a `close_track` or `leave` waits for the uni streams carrying frames sent before
@@ -67,10 +69,14 @@ const SETTLE_MIN: Duration = Duration::from_millis(25);
 const SETTLE_MAX: Duration = Duration::from_millis(250);
 /// Datagrams quinn holds per connection. Small, because it only drops by size: a slow
 /// listener's backlog belongs in the outbox, which drops by age too.
-const DATAGRAM_SEND_BUFFER: usize = 32 * 1024;
+pub(crate) const DATAGRAM_SEND_BUFFER: usize = 32 * 1024;
 
 /// Binds the QUIC endpoint.
-pub fn endpoint(config: &Config, certs: Arc<tls::CertStore>) -> anyhow::Result<quinn::Endpoint> {
+pub fn endpoint(
+    config: &Config,
+    certs: Arc<tls::CertStore>,
+    awake: Arc<Wakefulness>,
+) -> anyhow::Result<quinn::Endpoint> {
     let mut transport = quinn::TransportConfig::default();
     // The control stream is the only bidirectional stream; further ones are never accepted.
     transport.max_concurrent_bidi_streams(VarInt::from_u32(1));
@@ -88,8 +94,9 @@ pub fn endpoint(config: &Config, certs: Arc<tls::CertStore>) -> anyhow::Result<q
     transport.keep_alive_interval(Some(config.keep_alive));
     transport.max_idle_timeout(Some(quinn::IdleTimeout::try_from(config.idle_timeout)?));
     transport.datagram_send_buffer_size(DATAGRAM_SEND_BUFFER);
-    let server = tls::quic_server_config(certs, transport)?;
-    let endpoint = quinn::Endpoint::server(server, config.quic_addr).map_err(|e| {
+    let copies = config.database_url.is_some();
+    let server = tls::quic_server_config(certs, transport, copies)?;
+    let endpoint = crate::socket::endpoint(server, config.quic_addr, awake).map_err(|e| {
         anyhow::anyhow!(
             "binding QUIC to {} (STREAM_QUIC_ADDR): {e}",
             config.quic_addr
@@ -104,7 +111,7 @@ pub fn endpoint(config: &Config, certs: Arc<tls::CertStore>) -> anyhow::Result<q
 /// streams it opens. The per-stream window paces one stream; it is set once at the endpoint
 /// (there is no public post-handshake setter) and is safe to make generous because the
 /// connection window — tiny until `hello` is accepted — is the binding cap.
-fn authenticated_windows(config: &Config) -> (VarInt, VarInt) {
+pub(crate) fn authenticated_windows(config: &Config) -> (VarInt, VarInt) {
     let frame = u64::from(config.max_frame_bytes);
     // One frame, plus its record header and some slack, fits one stream without stalling.
     let stream = frame.saturating_add(64 * 1024).max(MIN_RECEIVE_WINDOW);
@@ -117,7 +124,7 @@ fn authenticated_windows(config: &Config) -> (VarInt, VarInt) {
 
 /// After `hello` is accepted, gives the connection its real uni-stream credit and a bounded
 /// connection receive window (both were kept tiny until now; see [`endpoint`]).
-fn grant_authenticated_window(conn: &Connection, config: &Config) {
+pub(crate) fn grant_authenticated_window(conn: &Connection, config: &Config) {
     let (connection, _stream) = authenticated_windows(config);
     conn.set_receive_window(connection);
     conn.set_max_concurrent_uni_streams(VarInt::from_u32(MAX_CLIENT_UNI_STREAMS));
@@ -164,6 +171,7 @@ async fn connection(hub: Arc<Hub>, incoming: quinn::Incoming) {
         }
     };
     let deadline = tokio::time::Instant::now() + hub.config.hello_timeout;
+    let passed = pass_quic::is_from_copy(&conn);
     let accepted = tokio::select! {
         r = tokio::time::timeout_at(deadline, conn.accept_bi()) => r,
         () = hub.shutdown.cancelled() => {
@@ -171,7 +179,7 @@ async fn connection(hub: Arc<Hub>, incoming: quinn::Incoming) {
             return;
         }
     };
-    let (send, mut recv) = match accepted {
+    let (mut send, mut recv) = match accepted {
         Ok(Ok(streams)) => streams,
         Ok(Err(_)) => return,
         Err(_) => {
@@ -182,7 +190,67 @@ async fn connection(hub: Arc<Hub>, incoming: quinn::Incoming) {
             return;
         }
     };
-    let out = hub.outbox(Wire::Quic);
+    if passed && !pass_quic::is_proven(&hub, &conn, &mut recv, deadline).await {
+        tracing::warn!(%remote, "a connection with a wrong proof of coming from another copy was closed");
+        conn.close(
+            VarInt::from_u32(QUIC_CLOSE_KICKED),
+            KickReason::Unauthorized.as_str().as_bytes(),
+        );
+        return;
+    }
+    let start = tokio::select! {
+        start = read_hello(&mut recv, deadline) => start,
+        () = hub.shutdown.cancelled() => Start::Shutdown,
+    };
+    let refused = match start {
+        Start::Hello(hello) => {
+            let out = hub.outbox(Wire::Quic);
+            let pass_on = |route| pass_quic::open(hub.clone(), route, hello.clone());
+            match enter(&hub, &hello, Via::Quic, &out, passed, pass_on).await {
+                Entered::Joined(session) => {
+                    // The hello is accepted: now (and only now) give the connection uni-stream
+                    // credit and a bounded receive window for its frames.
+                    grant_authenticated_window(&conn, &hub.config);
+                    return joined(&hub, conn, (send, recv), *session, out, passed).await;
+                }
+                Entered::PassedOn(there) => {
+                    return pass_quic::run(&hub, conn, (send, recv), there).await;
+                }
+                // Shutdown closed the rooms while the hello was being verified: that is not a
+                // refusal, the client should reconnect (not `not_found`).
+                Entered::Refused(_) if hub.shutdown.is_cancelled() => Close::Shutdown,
+                Entered::Refused(close) => close,
+            }
+        }
+        Start::Kick(reason, message) => Close::Kick(reason, message),
+        Start::Gone => Close::Disconnected,
+        Start::Shutdown => Close::Shutdown,
+    };
+    if let Close::Kick(reason, _) = &refused {
+        tracing::debug!(%remote, %reason, "hello refused");
+    }
+    last_word(&conn, &mut send, refused).await;
+}
+
+/// Runs a session that joined its room on this copy (`passed`: its client is connected to
+/// another copy, which passes everything on).
+async fn joined(
+    hub: &Hub,
+    conn: Connection,
+    (send, recv): (SendStream, RecvStream),
+    mut session: Session,
+    out: Arc<Outbox>,
+    passed: bool,
+) {
+    out.on_lost({
+        let conn = conn.clone();
+        move || {
+            conn.close(
+                VarInt::from_u32(QUIC_CLOSE_NORMAL),
+                SERVER_SHUTDOWN.as_bytes(),
+            )
+        }
+    });
     let writer = tokio::spawn(write_loop(
         conn.clone(),
         send,
@@ -190,44 +258,7 @@ async fn connection(hub: Arc<Hub>, incoming: quinn::Incoming) {
         hub.config.uni_stream_timeout,
         hub.config.lossy_queue_bytes,
     ));
-    let start = tokio::select! {
-        start = read_hello(&mut recv, deadline) => start,
-        () = hub.shutdown.cancelled() => Start::Shutdown,
-    };
-    let joined = match start {
-        Start::Hello(hello) => Session::join(&hub, hello, Via::Quic, out.clone()).await,
-        Start::Kick(reason, message) => Err((reason, message)),
-        Start::Gone => {
-            out.close(Close::Disconnected);
-            finish(writer).await;
-            return;
-        }
-        Start::Shutdown => {
-            out.close(Close::Shutdown);
-            finish(writer).await;
-            return;
-        }
-    };
-    let mut session = match joined {
-        Ok(session) => session,
-        // Shutdown closed the rooms while the hello was being verified: that is not a
-        // refusal, the client should reconnect (not `not_found`).
-        Err(_) if hub.shutdown.is_cancelled() => {
-            out.close(Close::Shutdown);
-            finish(writer).await;
-            return;
-        }
-        Err((reason, message)) => {
-            tracing::debug!(%remote, %reason, "hello refused");
-            out.close(Close::Kick(reason, message));
-            finish(writer).await;
-            return;
-        }
-    };
-    // The hello is accepted: now (and only now) give the connection uni-stream credit and a
-    // bounded receive window for its frames.
-    grant_authenticated_window(&conn, &hub.config);
-    drive(&conn, recv, &mut session, &out).await;
+    drive(&conn, recv, &mut session, &out, passed).await;
     session.end(Session::left_reason(&out));
     finish(writer).await;
 }
@@ -261,7 +292,15 @@ async fn finish(writer: tokio::task::JoinHandle<()>) {
 /// stays open for frames until its streams are read ([`SessionCtx::drained`], bounded by
 /// [`CLOSE_GRACE`]); `leave` likewise reads the streams still coming in before the session
 /// ends.
-async fn drive(conn: &Connection, recv: RecvStream, session: &mut Session, out: &Arc<Outbox>) {
+async fn drive(
+    conn: &Connection,
+    recv: RecvStream,
+    session: &mut Session,
+    out: &Arc<Outbox>,
+    passed: bool,
+) {
+    // Another copy between the client and this one makes streams overtake each other more.
+    let settle = |conn| if passed { SETTLE_MAX } else { settle(conn) };
     let ctx = session.ctx().clone();
     let (tx, mut control) = mpsc::channel(CONTROL_BACKLOG);
     let reader = tokio::spawn(read_controls(recv, tx));
@@ -318,7 +357,7 @@ async fn drive(conn: &Connection, recv: RecvStream, session: &mut Session, out: 
                     }
                 },
                 Some(Err(ProtoError::Io(_)) | Ok(None)) | None => {
-                    out.close(Close::Disconnected);
+                    out.close(ended(conn, passed));
                     break;
                 }
                 Some(Err(e)) => {
@@ -329,7 +368,7 @@ async fn drive(conn: &Connection, recv: RecvStream, session: &mut Session, out: 
             datagram = conn.read_datagram() => match datagram {
                 Ok(data) => datagram_frame(&ctx, data),
                 Err(_) => {
-                    out.close(Close::Disconnected);
+                    out.close(ended(conn, passed));
                     break;
                 }
             },
@@ -338,7 +377,7 @@ async fn drive(conn: &Connection, recv: RecvStream, session: &mut Session, out: 
                     streams.spawn(read_uni(ctx.clone(), stream, ctx.stream()));
                 }
                 Err(_) => {
-                    out.close(Close::Disconnected);
+                    out.close(ended(conn, passed));
                     break;
                 }
             },
@@ -382,6 +421,22 @@ async fn drive(conn: &Connection, recv: RecvStream, session: &mut Session, out: 
     }
     if leaving {
         out.close(Close::Leave);
+    }
+}
+
+/// How a connection that broke off ended. The copy that passes a slow client on closes its
+/// connection to this one with the reason the client gets.
+fn ended(conn: &Connection, passed: bool) -> Close {
+    match conn.close_reason() {
+        Some(quinn::ConnectionError::ApplicationClosed(close))
+            if passed
+                && close.error_code == VarInt::from_u32(QUIC_CLOSE_KICKED)
+                && close.reason[..] == *KickReason::TooSlow.as_str().as_bytes() =>
+        {
+            let message = "The session gave the server no stream credit in time.";
+            Close::Kick(KickReason::TooSlow, message.to_owned())
+        }
+        _ => Close::Disconnected,
     }
 }
 
@@ -463,7 +518,7 @@ async fn read_uni(ctx: Arc<SessionCtx>, mut recv: RecvStream, mut guard: StreamG
                         src: Src::Plain,
                     };
                     // The track closed or send was revoked: stop reading the stream.
-                    if ctx.frame(frame).is_err() {
+                    if ctx.deliver(frame).await.is_err() {
                         let _ = recv.stop(STOP_REJECTED);
                         return;
                     }
@@ -525,12 +580,19 @@ impl Writer {
         loop {
             let next = self.out.next_ordered().await;
             if let Next::Closed(close) = next {
-                last_word(&self.conn, &mut self.control, close).await;
+                if self.out.open() && !matches!(close, Close::Lost) {
+                    last_word(&self.conn, &mut self.control, close).await;
+                } else {
+                    // Another copy may run the room already: what still waits in this
+                    // connection must not go out, and a closed connection drops it.
+                    let (code, reason) = close_code(&close);
+                    self.conn.close(VarInt::from_u32(code), reason.as_bytes());
+                }
                 return;
             }
             let out = self.out.clone();
             let sent = tokio::select! {
-                sent = self.send(next) => sent,
+                sent = out.write(self.send(next)) => sent,
                 // A kick while a write waits on flow control: abandon it and close.
                 () = out.closed() => continue,
             };
@@ -608,7 +670,7 @@ impl Writer {
 /// holding at most `budget` bytes; a frame over the budget, or without stream credit right
 /// now, is dropped and counted. A datagram waits here for room in quinn's buffer, so newer
 /// frames wait in the outbox.
-async fn lossy_loop(conn: Connection, out: Arc<Outbox>, budget: usize) {
+pub(crate) async fn lossy_loop(conn: Connection, out: Arc<Outbox>, budget: usize) {
     let mut writing = FuturesUnordered::new();
     let mut held = 0usize;
     let mut datagram: Option<Bytes> = None;
@@ -625,7 +687,7 @@ async fn lossy_loop(conn: Connection, out: Arc<Outbox>, budget: usize) {
                 }
                 continue;
             }
-            sent = conn.send_datagram_wait(datagram.clone().unwrap_or_default()), if datagram.is_some() => {
+            sent = out.write(conn.send_datagram_wait(datagram.clone().unwrap_or_default())), if datagram.is_some() => {
                 let data = datagram.take().unwrap_or_default();
                 match sent {
                     Ok(()) => continue,
@@ -667,7 +729,8 @@ async fn lossy_loop(conn: Connection, out: Arc<Outbox>, budget: usize) {
             }
         };
         held += len;
-        writing.push(async move { (len, lossy_stream(stream, data).await) });
+        let out = &out;
+        writing.push(async move { (len, out.write(lossy_stream(stream, data)).await) });
     }
 }
 
@@ -706,22 +769,24 @@ fn refuse(out: &Outbox, e: WriteError, track: u32) -> Result<(), Fail> {
     }
 }
 
-async fn last_word(conn: &Connection, control: &mut SendStream, close: Close) {
-    let (msg, code, reason) = match close {
-        Close::Kick(reason, message) => (
-            Some(ServerMsg::kicked(reason, message)),
-            QUIC_CLOSE_KICKED,
-            reason.as_str(),
-        ),
-        Close::Shutdown => (
-            Some(ServerMsg::error(
-                SERVER_SHUTDOWN,
-                "The server is shutting down; connect again in a moment.",
-            )),
-            QUIC_CLOSE_NORMAL,
+/// The code and reason a connection is closed with.
+fn close_code(close: &Close) -> (u32, &'static str) {
+    match close {
+        Close::Kick(reason, _) => (QUIC_CLOSE_KICKED, reason.as_str()),
+        Close::Shutdown | Close::Lost => (QUIC_CLOSE_NORMAL, SERVER_SHUTDOWN),
+        Close::Leave | Close::Disconnected => (QUIC_CLOSE_NORMAL, ""),
+    }
+}
+
+pub(crate) async fn last_word(conn: &Connection, control: &mut SendStream, close: Close) {
+    let (code, reason) = close_code(&close);
+    let msg = match close {
+        Close::Kick(reason, message) => Some(ServerMsg::kicked(reason, message)),
+        Close::Shutdown | Close::Lost => Some(ServerMsg::error(
             SERVER_SHUTDOWN,
-        ),
-        Close::Leave | Close::Disconnected => (None, QUIC_CLOSE_NORMAL, ""),
+            "The server is shutting down; connect again in a moment.",
+        )),
+        Close::Leave | Close::Disconnected => None,
     };
     if let Some(msg) = msg {
         let _ = tokio::time::timeout(LAST_WORD, async {

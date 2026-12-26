@@ -327,7 +327,7 @@ impl Drop for FakeAccounts {
 
 pub struct TestServer {
     server: Option<RunningServer>,
-    pub accounts: FakeAccounts,
+    pub accounts: Arc<FakeAccounts>,
     pub base: String,
     pub quic: SocketAddr,
     pub cert_pem: String,
@@ -347,6 +347,159 @@ pub fn test_config(accounts_url: &str, dir: &std::path::Path) -> Config {
     }
 }
 
+/// A Postgres database of its own for one test, with the tables.
+///
+/// `STREAM_TEST_DATABASE_URL` names a Postgres where tests may create databases, for example
+/// `postgres://postgres:test@127.0.0.1:5432/postgres`.
+pub struct Database {
+    admin: sqlx::PgPool,
+    name: String,
+    pub url: String,
+    /// For looking into the tables.
+    pub db: sqlx::PgPool,
+}
+
+/// What the copies of one test prove to each other with.
+pub const COPY_SECRET: &str = "a made-up secret for tests, long enough";
+
+impl Database {
+    /// `None`, with a message, when there is no Postgres to test with.
+    pub async fn new() -> Option<Self> {
+        let Ok(server) = std::env::var("STREAM_TEST_DATABASE_URL") else {
+            eprintln!("NOTE: nothing was checked: STREAM_TEST_DATABASE_URL is not set");
+            return None;
+        };
+        let admin = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&server)
+            .await
+            .unwrap();
+        let name = format!("stream_test_{}", Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
+            .execute(&admin)
+            .await
+            .unwrap();
+        let mut url = url::Url::parse(&server).unwrap();
+        url.set_path(&name);
+        let url = url.to_string();
+        let db = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .connect(&url)
+            .await
+            .unwrap();
+        silicon_stream_server::db::migrate(&db).await.unwrap();
+        Some(Self {
+            admin,
+            name,
+            url,
+            db,
+        })
+    }
+
+    /// The settings of a copy that uses this database.
+    pub fn config(&self, accounts_url: &str, dir: &std::path::Path) -> Config {
+        Config {
+            database_url: Some(silicon_stream_server::db::DatabaseUrl::new(&self.url)),
+            database_connections: 3,
+            copy_secret: Some(COPY_SECRET.parse().unwrap()),
+            ownership: Duration::from_secs(2),
+            drain: Duration::from_secs(20),
+            ..test_config(accounts_url, dir)
+        }
+    }
+
+    /// Starts a copy of the server on this database.
+    pub async fn copy(
+        &self,
+        accounts: &Arc<FakeAccounts>,
+        tweak: impl FnOnce(&mut Config),
+    ) -> TestServer {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = self.config(&accounts.url, dir.path());
+        tweak(&mut config);
+        TestServer::start_config(accounts.clone(), dir, config).await
+    }
+
+    /// Removes the database.
+    pub async fn end(self) {
+        self.db.close().await;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE {} WITH (FORCE)",
+            self.name
+        )))
+        .execute(&self.admin)
+        .await
+        .unwrap();
+    }
+}
+
+/// The real program, started with `serve`. It listens on free ports of its own choice, which
+/// are read from its log.
+pub struct Program {
+    child: tokio::process::Child,
+    pub base: String,
+    pub quic: Option<SocketAddr>,
+}
+
+impl Program {
+    /// Starts it with only these variables.
+    pub async fn start(settings: &[(&str, &str)]) -> Self {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_stream-server"))
+            .env_clear()
+            .env("STREAM_HTTP_ADDR", "127.0.0.1:0")
+            .env("STREAM_QUIC_ADDR", "127.0.0.1:0")
+            .envs(settings.iter().copied())
+            .env("RUST_LOG", "info")
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut log = BufReader::new(child.stderr.take().unwrap()).lines();
+        let started = tokio::time::timeout(Duration::from_secs(20), async {
+            while let Some(line) = log.next_line().await.unwrap() {
+                eprintln!("{line}");
+                let line: Value = serde_json::from_str(&line).unwrap_or_default();
+                if line["fields"]["message"] == "silicon stream server listening" {
+                    return line["fields"].clone();
+                }
+            }
+            panic!("the program ended before it listened");
+        })
+        .await
+        .expect("the program did not start in time");
+        // The log has to be read to the end, or the program waits for it.
+        tokio::spawn(async move {
+            while let Ok(Some(line)) = log.next_line().await {
+                eprintln!("{line}");
+            }
+        });
+        Self {
+            child,
+            base: format!("http://{}", started["http"].as_str().unwrap()),
+            quic: started["quic"].as_str().map(|addr| addr.parse().unwrap()),
+        }
+    }
+
+    /// Sends a signal by its name: `TERM`, `STOP`, `CONT`, `KILL`.
+    pub fn signal(&self, name: &str) {
+        let pid = self.child.id().unwrap().to_string();
+        let sent = std::process::Command::new("kill")
+            .args([&format!("-{name}"), &pid])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+    }
+
+    /// Waits for its end.
+    pub async fn ended(&mut self, wait: Duration) -> std::process::ExitStatus {
+        tokio::time::timeout(wait, self.child.wait())
+            .await
+            .expect("the program did not end in time")
+            .unwrap()
+    }
+}
+
 impl TestServer {
     pub async fn start() -> Self {
         Self::start_with(|_| {}).await
@@ -361,7 +514,7 @@ impl TestServer {
     }
 
     pub async fn start_config(
-        accounts: FakeAccounts,
+        accounts: impl Into<Arc<FakeAccounts>>,
         dir: tempfile::TempDir,
         config: Config,
     ) -> Self {
@@ -374,14 +527,14 @@ impl TestServer {
             quic: server.quic_addr(),
             cert_pem,
             server: Some(server),
-            accounts,
+            accounts: accounts.into(),
             dir,
             http: reqwest::Client::new(),
         }
     }
 
     /// Stops the server; returns the fake Accounts and the temp dir for a restart.
-    pub async fn stop(mut self) -> (FakeAccounts, tempfile::TempDir) {
+    pub async fn stop(mut self) -> (Arc<FakeAccounts>, tempfile::TempDir) {
         if let Some(server) = self.server.take() {
             server.shutdown().await;
         }

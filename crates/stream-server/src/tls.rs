@@ -27,6 +27,16 @@ use crate::config::Config;
 /// How often [`CertStore::watch`] checks the certificate files for changes.
 pub const RELOAD_CHECK: Duration = Duration::from_secs(60);
 
+/// The protocol between copies of the server. No client is ever told about it, and a connection
+/// with it has to prove itself before anything else is read (`pass_quic`).
+pub const COPY_ALPN: &[u8] = b"silicon-stream-copy/1";
+
+/// SHA-256 of a certificate.
+pub fn fingerprint(der: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    sha2::Sha256::digest(der).into()
+}
+
 /// A certificate chain and its key.
 pub struct Identity {
     /// Leaf first.
@@ -124,6 +134,9 @@ fn stamp(cert: &Path, key: &Path) -> std::io::Result<Stamp> {
 /// The QUIC endpoint's certificate, replaceable while the server runs.
 pub struct CertStore {
     current: RwLock<Arc<CertifiedKey>>,
+    /// What other copies of the server get to see: made at every start, known to them by its
+    /// fingerprint ([`CertStore::fingerprint`]).
+    between_copies: Arc<CertifiedKey>,
     /// The PEM files it came from (`None`: a development certificate, never reloaded).
     files: Option<(PathBuf, PathBuf)>,
     loaded: Mutex<Option<Stamp>>,
@@ -147,9 +160,16 @@ impl CertStore {
         };
         Ok(Self {
             current: RwLock::new(Arc::new(certified(identity)?)),
+            between_copies: Arc::new(certified(self_signed("")?)?),
             files,
             loaded: Mutex::new(loaded),
         })
+    }
+
+    /// SHA-256 of the certificate for other copies.
+    pub fn fingerprint(&self) -> [u8; 32] {
+        let der = self.between_copies.cert.first();
+        fingerprint(der.map_or(&[], |der| der.as_ref()))
     }
 
     /// Whether the certificate comes from files (and [`CertStore::watch`] has work to do).
@@ -202,16 +222,21 @@ impl CertStore {
 }
 
 impl ResolvesServerCert for CertStore {
-    fn resolve(&self, _hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let mut names = hello.alpn().into_iter().flatten();
+        if names.any(|name| name == COPY_ALPN) {
+            return Some(self.between_copies.clone());
+        }
         Some(crate::sync::read(&self.current).clone())
     }
 }
 
-/// The QUIC server config: TLS 1.3 with the ring provider and ALPN `silicon-stream/1`, with
-/// the certificate from `store`.
+/// The QUIC server config: TLS 1.3 with the ring provider and ALPN `silicon-stream/1` (and
+/// [`COPY_ALPN`] when there are `copies`), with the certificate from `store`.
 pub fn quic_server_config(
     store: Arc<CertStore>,
     transport: quinn::TransportConfig,
+    copies: bool,
 ) -> anyhow::Result<quinn::ServerConfig> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut tls = rustls::ServerConfig::builder_with_provider(provider)
@@ -220,6 +245,9 @@ pub fn quic_server_config(
         .with_no_client_auth()
         .with_cert_resolver(store);
     tls.alpn_protocols = vec![ALPN.to_vec()];
+    if copies {
+        tls.alpn_protocols.push(COPY_ALPN.to_vec());
+    }
     let crypto = quinn::crypto::rustls::QuicServerConfig::try_from(tls)
         .context("the TLS configuration is not usable for QUIC")?;
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
@@ -249,7 +277,7 @@ mod tests {
         assert!(identity.dev_pem.is_none());
         let store = Arc::new(CertStore::new(&config, identity).unwrap());
         assert!(store.watches_files());
-        quic_server_config(store, quinn::TransportConfig::default()).unwrap();
+        quic_server_config(store, quinn::TransportConfig::default(), true).unwrap();
 
         let dev = Config {
             dev: true,
@@ -262,7 +290,7 @@ mod tests {
         assert_eq!(identity.dev_pem.as_deref(), Some(written.as_str()));
         let store = Arc::new(CertStore::new(&dev, identity).unwrap());
         assert!(!store.watches_files() && !store.reload_if_changed().unwrap());
-        quic_server_config(store, quinn::TransportConfig::default()).unwrap();
+        quic_server_config(store, quinn::TransportConfig::default(), true).unwrap();
 
         std::fs::write(&key, "not a key").unwrap();
         assert!(load_identity(&config).is_err());
