@@ -66,8 +66,11 @@ jobs:
                   return open(os.path.join(os.environ["RUNNER_TEMP"], name), errors="replace").read()
               except OSError:
                   return ""
-          blocks = [b for b in read("compile.log").split("\n\n") if re.match(r"\s*(error|warning)", b)]
-          blocks.sort(key=lambda b: not b.lstrip().startswith("error"))
+          noise = re.compile(r"\s*(Compiling|Checking|Downloading|Downloaded|Updating|Blocking|Finished|Locking|Running) ")
+          lines = [l for l in read("compile.log").splitlines() if not noise.match(l)]
+          blocks = re.split(r"\n(?=(?:error|warning)[:\[])", "\n" + "\n".join(lines))
+          blocks = [b for b in blocks if re.match(r"(error|warning)[:\[]", b) and "generated " not in b[:80] and "unused workspace" not in b[:60]]
+          blocks.sort(key=lambda b: not b.startswith("error"))
           tests = read("test.log")
           blocks += re.findall(r"^test result: .*|^     Running .*|^test .* FAILED$", tests, re.M)
           blocks += [b[:1500] for b in re.findall(r"^---- .*? stdout ----\n.*?(?=^---- |^failures:|\Z)", tests, re.M | re.S)]
