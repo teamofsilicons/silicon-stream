@@ -201,10 +201,12 @@ Every error has this body and a fitting status (codes in [§11](#11-error-codes-
 ### Meta
 
 `GET /v1/meta` tells a client where everything is. `ws_path` is a template: replace `{room}`.
-`quic.host` is also the TLS server name to use.
+`quic.host` is also the TLS server name to use. With `quic.enabled: false` the server takes no
+QUIC, and the host is a name that never resolves: use the WebSocket. An answer without `enabled`
+comes from an older server, which takes QUIC.
 
 ```json Meta
-{"app_id":"silicon-stream","version":"0.1.0","quic":{"host":"backend.stream.teamofsilicons.com","port":443,"alpn":"silicon-stream/1"},"ws_path":"/v1/rooms/{room}/ws","accounts_url":"https://backend.accounts.teamofsilicons.com","limits":{"max_frame_bytes":1048576,"max_tracks_per_session":32,"max_members":256,"max_rooms_per_owner":200}}
+{"app_id":"silicon-stream","version":"0.1.0","quic":{"host":"backend.stream.teamofsilicons.com","port":443,"alpn":"silicon-stream/1","enabled":true},"ws_path":"/v1/rooms/{room}/ws","accounts_url":"https://backend.accounts.teamofsilicons.com","limits":{"max_frame_bytes":1048576,"max_tracks_per_session":32,"max_members":256,"max_rooms_per_owner":200}}
 ```
 
 ### Me
@@ -689,6 +691,11 @@ A session never receives its own frames.
 `error` with code `server_shutdown`. The connection then closes normally: QUIC code `0` with
 the close reason `server_shutdown`, or WebSocket close `1001` with reason `server_shutdown`.
 Connect again in a moment. Rooms survive a restart; tracks and sessions do not.
+
+**A room can move.** The service can run as several copies, and a room lives on one of them. When
+that copy stops or fails, everyone in the room gets the same goodbye (or a broken connection) and
+connects again at the same address. Until then nobody gets frames: what is sent while a room moves
+is lost, like everything that is sent while you are not connected.
 
 ## 8. WebSocket transport
 

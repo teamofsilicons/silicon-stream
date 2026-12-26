@@ -90,9 +90,48 @@ receive (unless it joined with `receive: false`). A session never receives its o
 - Frames live only in bounded in-memory queues while being relayed. No history, no replay.
 - With no listeners, frames are accepted and dropped. Senders never need to wait for listeners.
 - Room *configuration* (id, name, owner, rules, timestamps) is not stream data. It is kept in
-  memory and, when `STREAM_STATE_FILE` is set, snapshotted atomically (write temp + rename,
-  0600) on every change and loaded at start, so rooms survive restarts. Live state (sessions,
-  tracks) is never persisted.
+  Postgres (`DATABASE_URL`), so rooms survive restarts. Development mode also runs without
+  Postgres, with rooms in memory. Live state (sessions, tracks) is never persisted.
+
+### 2.3 Several copies
+
+One copy of the server is enough. Several can run side by side with the same Postgres, and it
+does not matter which one a person reaches.
+
+- **A room with people in it lives on one copy, its home** (table `room_homes`). Members, tracks
+  and queues are only there. The first person who may join and does makes the copy they reached
+  the home. The primary key of the table makes two homes impossible.
+- **The other copies pass on** what they get for that room: HTTP requests, WebSocket and QUIC
+  connections, both ways. Between copies QUIC has its own ALPN (`silicon-stream-copy/1`), which
+  is never offered to clients and is not in `/v1/meta`.
+- **Copies prove that they are copies** with `STREAM_COPY_SECRET`: an HMAC over the two copies,
+  the time and the request, or over the keys of the one QUIC connection. Whoever sends such a
+  mark from outside gains nothing by it. The home checks the person's token and access again.
+- **A copy owns its rooms for `STREAM_OWNERSHIP_SECONDS`** (8) at a time. It renews that four
+  times as often and reads in the same transaction which rooms are still its own. Before every
+  single frame that goes out it looks whether that time is over, on a clock that only goes
+  forward. If it is, the frame waits. Another copy can take the room only after that time, by
+  the clock of Postgres. So a copy that was paused, is slow or is cut off never sends next to
+  the new home.
+- **After a pause** a copy first asks Postgres, then closes the rooms it lost together with
+  everything that waits in them, and only then goes on. Until then its UDP socket stays silent.
+  What it had handed to the system while the room was still its own is on its way and can still
+  arrive, as with TCP.
+- **Without an answer from Postgres** rooms stand still when their time is over, and go on when
+  it answers again. After three minutes everybody is told to connect again.
+- **When a copy dies**, its rooms can start on another one after `STREAM_OWNERSHIP_SECONDS`.
+- **When a copy stops** and another one is there, it gives its rooms away one after the other,
+  those with an open track when that closes or after `STREAM_DRAIN_SECONDS`. When there is no
+  other copy it does not wait: everybody is told to connect again at once, and it ends within
+  seconds. In both cases its rooms are free the moment it has ended.
+- **Frames sent while a room changes its copy are lost**, as for everybody who is not connected.
+- The limits of sessions per account and of invitations count all copies together. The counts of
+  people and tracks in lists of rooms can be some seconds old for rooms of other copies.
+- `GET /readyz` answers `200` when a copy can take people: Postgres answers and it is not
+  stopping. `GET /healthz` only says that the program runs.
+
+The clock (`Instant`) stands still on Linux while a whole machine is suspended. Our servers are
+never suspended. Pausing only the program is covered.
 
 ---
 
@@ -274,8 +313,9 @@ rather than `404` or an empty list.
 
 | Method & path | Who | Does |
 |---|---|---|
-| `GET /healthz` | anyone | `ok` |
-| `GET /v1/meta` | anyone | `{app_id:"stream", version, quic:{host,port,alpn}, ws_path, accounts_url, limits}` |
+| `GET /healthz` | anyone | `ok`: the program runs |
+| `GET /readyz` | anyone | `200 ready`, or `503` while the copy is stopping or Postgres does not answer |
+| `GET /v1/meta` | anyone | `{app_id:"stream", version, quic:{host,port,alpn,enabled}, ws_path, accounts_url, limits}` |
 | `GET /v1/me` | signed in | `{uuid,id,kind}` from the token |
 | `POST /v1/rooms` | signed in | body `{name?, join?, send?}` → `201` Room |
 | `GET /v1/rooms` | signed in | `{rooms:[Room]}` owned by the caller; `?include=shared` adds rooms others own whose `only` join rule names the caller |
@@ -289,14 +329,18 @@ Room = `{id, name, owner:{uuid,id,kind}, join:Rule, send:Rule, created_at, updat
 live:{members:n, tracks:n}}` (`live` is counts in lists, full arrays in `GET /v1/rooms/{room}`).
 Room ids are UUIDv7 strings.
 
-Server config (env, also clap flags): `STREAM_HTTP_ADDR` (127.0.0.1:8780), `STREAM_QUIC_ADDR`
+Server config (env, also clap flags): `DATABASE_URL`, `STREAM_DATABASE_CONNECTIONS` (5),
+`STREAM_COPY_SECRET`, `POD_IP`, `STREAM_OWNERSHIP_SECONDS` (8), `STREAM_DRAIN_SECONDS` (600),
+`STREAM_HTTP_ADDR` (127.0.0.1:8780), `STREAM_QUIC` (on; `off` opens no UDP port and needs none
+of the QUIC settings that follow), `STREAM_QUIC_ADDR`
 (0.0.0.0:8781), `STREAM_PUBLIC_QUIC_HOST` / `STREAM_PUBLIC_QUIC_PORT` (advertised in meta;
-default `localhost` / the bound port), `STREAM_TLS_CERT`, `STREAM_TLS_KEY`, `STREAM_DEV`,
-`STREAM_DEV_CERT_OUT`, `STREAM_STATE_FILE`, `SILICON_ACCOUNTS_BACKEND_URL`,
+default `localhost` / the bound port; the host is required outside development), `STREAM_TLS_CERT`, `STREAM_TLS_KEY`, `STREAM_DEV`,
+`STREAM_DEV_CERT_OUT`, `SILICON_ACCOUNTS_BACKEND_URL`,
 `SILICON_CONTACTS_BACKEND_URL`, `SILICON_ORGANIZATIONS_BACKEND_URL`, `SILICON_TING_BACKEND_URL`,
 `SILICON_STREAM_URL`, `ACCOUNTS_APP_ID` (stream), `ACCOUNTS_APP_SECRET`, plus the limits above (including `STREAM_MAX_SESSIONS_PER_ACCOUNT` and
 `STREAM_MAX_CONNECTIONS`), `STREAM_WORKER_THREADS` (async runtime workers; default the
-number of CPUs, at most 4), `RUST_LOG`.
+number of CPUs, at most 2), `RUST_LOG`. Logs go to stderr, as JSON unless a person reads them at a
+terminal.
 
 ---
 
@@ -469,7 +513,7 @@ points.
   Rust package applies the same rule to its API URL.
 
 **Runtime workers**
-- The server builds its tokio runtime itself with `min(CPUs, 4)` workers
+- The server builds its tokio runtime itself with `min(CPUs, 2)` workers
   (`STREAM_WORKER_THREADS` overrides; `TOKIO_WORKER_THREADS` is not read). Measured on a
   14-core M4 Pro, release build, loopback, load generator on the same host: 200 listeners ×
   100 fps × 64 B reliable gave the same 100% delivery and latency (p50 ~2.2 ms) with 4 workers

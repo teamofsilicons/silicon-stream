@@ -100,7 +100,7 @@ production accounts.
    | HTTP API and WebSocket | `http://127.0.0.1:8780` |
    | QUIC (UDP) | `127.0.0.1:8781`, advertised as `localhost:8781` |
    | dev certificate | `.dev/stream-dev-cert.pem` (a new one at every start) |
-   | room state | `.dev/state.json` (rooms survive restarts) |
+   | rooms | in memory; with `DATABASE_URL` in the env file, in Postgres |
    | log, pid | `.dev/server.log`, `.dev/server.pid` |
 
    The secret reaches the server only through its environment, never on a command line. Only
@@ -269,14 +269,20 @@ Each value can be set as an environment variable or as the matching flag
 
 | variable | default | meaning |
 |---|---|---|
+| `DATABASE_URL` | | Postgres, where rooms are kept: `postgres://user:password@host/database`. Required unless `STREAM_DEV=1`; run `stream-server migrate` first |
+| `STREAM_DATABASE_CONNECTIONS` | 5 | most connections to Postgres |
+| `STREAM_COPY_SECRET` | | with it, several copies of the server prove to each other that they are copies; at least 32 random characters. Required with `DATABASE_URL` |
+| `POD_IP` | found out by itself | this copy's own address, where other copies reach it |
+| `STREAM_OWNERSHIP_SECONDS` | 8 | how long a copy owns its rooms after it last heard from Postgres. When a copy dies, its rooms can start elsewhere after this time |
+| `STREAM_DRAIN_SECONDS` | 600 | how long a stopping copy waits for open tracks, while another copy is there |
 | `STREAM_HTTP_ADDR` | `127.0.0.1:8780` | HTTP API and WebSocket listen address |
+| `STREAM_QUIC` | `on` | `off`: no UDP port is open, clients use the WebSocket, and the next settings up to the certificate are not needed |
 | `STREAM_QUIC_ADDR` | `0.0.0.0:8781` | QUIC (UDP) listen address |
-| `STREAM_PUBLIC_QUIC_HOST` | `localhost` | QUIC host advertised in `/v1/meta`, and the TLS name clients check; **set it in production** |
+| `STREAM_PUBLIC_QUIC_HOST` | `localhost` | QUIC host advertised in `/v1/meta`, and the TLS name clients check; required unless `STREAM_DEV=1` |
 | `STREAM_PUBLIC_QUIC_PORT` | the bound port | QUIC port advertised in `/v1/meta` |
 | `STREAM_TLS_CERT`, `STREAM_TLS_KEY` | | certificate chain and key (PEM); required unless `STREAM_DEV=1` |
 | `STREAM_DEV` | off | without a certificate, generate a self-signed one for localhost |
 | `STREAM_DEV_CERT_OUT` | `./stream-dev-cert.pem` | where that certificate's PEM is written |
-| `STREAM_STATE_FILE` | unset (memory only) | room configuration snapshot (0600, atomic) |
 | `SILICON_ACCOUNTS_BACKEND_URL` | `https://backend.accounts.teamofsilicons.com` | the Silicon Accounts service. The `iss` tokens must carry and the keys that sign them come from its `/.well-known/openid-configuration` |
 | `SILICON_CONTACTS_BACKEND_URL` | `https://backend.contacts.teamofsilicons.com` | the Silicon Contacts service, for delegated address-book access |
 | `SILICON_ORGANIZATIONS_BACKEND_URL` | `https://backend.organizations.teamofsilicons.com` | the Silicon Organizations service, for work membership and team checks |
@@ -292,8 +298,8 @@ Each value can be set as an environment variable or as the matching flag
 | `STREAM_MAX_CONNECTIONS` | 10000 | concurrent QUIC + WebSocket connections; beyond it new ones are refused before any token check (QUIC `CONNECTION_REFUSED`, WebSocket `503 server_busy`) |
 | `STREAM_LOSSY_QUEUE_FRAMES`, `STREAM_LOSSY_QUEUE_BYTES` | 1024, 4 MiB | lossy queue per listener (overflow drops the oldest frames) |
 | `STREAM_RELIABLE_QUEUE_BYTES` | 8 MiB | reliable queue per listener (overflow kicks `too_slow`) |
-| `STREAM_WORKER_THREADS` | CPUs, at most 4 | async runtime worker threads. More rarely helps a relay: on a 14-core host, 4 workers delivered the same frames as 14 with 4–7× less CPU and lower latency. Raise it only for hosts pushing hundreds of MB/s |
-| `RUST_LOG` | `info,tower_http=warn,quinn=warn` | log filter (logs go to stderr) |
+| `STREAM_WORKER_THREADS` | CPUs, at most 2 | async runtime worker threads. More rarely helps a relay: on a 14-core host, 4 workers delivered the same frames as 14 with 4–7× less CPU and lower latency. Raise it only for hosts pushing hundreds of MB/s |
+| `RUST_LOG` | `info,tower_http=warn,quinn=warn` | log filter (logs go to stderr, as JSON unless it is a terminal) |
 
 The service addresses must be `https://`; plain `http://` works only for this machine. All the
 defaults are in `crates/stream-proto/src/endpoints.rs` (the website's in `web/lib/endpoints.ts`).
@@ -334,9 +340,9 @@ the server has no rate limits yet (see `docs/DESIGN.md` §8).
   are accepted and dropped.
 - Live state (sessions, tracks, members) is never persisted. Track ids restart after a
   server restart.
-- Only room **configuration** is kept: id, name, owner, rules and timestamps. With
-  `STREAM_STATE_FILE` set it is written to that file so rooms survive restarts. Accounts are
-  stored there as uuid and kind only; current ids are looked up from Silicon Accounts.
+- Only room **configuration** is kept: id, name, owner, rules and timestamps. It is in Postgres
+  (`DATABASE_URL`), so rooms survive restarts. Accounts are stored there as uuid and kind only;
+  current ids are looked up from Silicon Accounts.
 - No tokens are stored by the server or the Rust package. The CLI keeps its own sign-in in
   `$SILICON_HOME/.stream/session.json` (else `~/.stream/session.json`, mode 0600). It is used only
   at the Silicon Stream and Silicon Accounts it was made with; at others, sign in again.

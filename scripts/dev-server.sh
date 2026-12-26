@@ -18,7 +18,7 @@
 #   HTTP API + WebSocket   http://127.0.0.1:8780
 #   QUIC (UDP)             127.0.0.1:8781, advertised as localhost:8781
 #   dev certificate        .dev/stream-dev-cert.pem   (trust it: STREAM_CA_CERT / --ca-cert)
-#   room state             .dev/state.json            (rooms survive restarts)
+#   rooms                  in memory, or in Postgres with DATABASE_URL in the env file
 #   log                    .dev/server.log            (appended)
 #   pid                    .dev/server.pid            (scripts/stop-server.sh stops it)
 #
@@ -34,7 +34,6 @@ CLI="$ROOT/target/debug/silicon-stream"
 PID_FILE="$DEV/server.pid"
 LOG="$DEV/server.log"
 CERT="$DEV/stream-dev-cert.pem"
-STATE="$DEV/state.json"
 HTTP_ADDR=127.0.0.1:8780
 QUIC_ADDR=127.0.0.1:8781
 API_URL="http://$HTTP_ADDR"
@@ -125,7 +124,6 @@ export STREAM_HTTP_ADDR="$HTTP_ADDR"
 export STREAM_QUIC_ADDR="$QUIC_ADDR"
 export STREAM_PUBLIC_QUIC_HOST=localhost
 export STREAM_DEV_CERT_OUT="$CERT"
-export STREAM_STATE_FILE="$STATE"
 export RUST_LOG="${RUST_LOG:-info,tower_http=warn,quinn=warn}"
 
 printf '\n==== %s stream-server starting (accounts %s) ====\n' "$(date -u +%FT%TZ)" "$SILICON_ACCOUNTS_BACKEND_URL" >>"$LOG"
@@ -158,7 +156,6 @@ cat <<EOF
   QUIC                  localhost:8781 (UDP, ALPN silicon-stream/1)
   Silicon Accounts      $SILICON_ACCOUNTS_BACKEND_URL
   dev certificate       $CERT
-  room state            $STATE
   log                   $LOG
   stop                  $ROOT/scripts/stop-server.sh
 
