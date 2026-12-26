@@ -1,0 +1,31 @@
+# Checks every backend pull request and every merge to main with the shared infrastructure workflows.
+name: Backend
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+# The shared deploy workflow builds and tests first, then deploys only when SILICON_DEPLOYS=on.
+concurrency:
+  group: backend-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: teamofsilicons/silicon-infrastructure/.github/workflows/check.yml@main
+
+  deploy:
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      id-token: write
+      statuses: read
+    uses: teamofsilicons/silicon-infrastructure/.github/workflows/deploy.yml@main
+    secrets:
+      aws_account: ${{ secrets.SILICON_AWS_ACCOUNT }}
