@@ -638,7 +638,7 @@ async fn another_copy_ends_a_connection_only_when_its_copy_is_gone() {
     for _ in 0..6 {
         assert!(!is_answered(&read, m.b.quic).await, "the connection lives");
     }
-    alice.open_track("still here", Mode::Reliable, None).await;
+    alice.open_track("still-here", Mode::Reliable, None).await;
 
     // Now the copy dies, and the load balancer sends its people to the other one.
     m.program.signal("KILL");
