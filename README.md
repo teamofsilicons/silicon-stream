@@ -36,7 +36,7 @@ udd/understanding.md    product understanding
 demos/codex-live/       demo: watch Codex work live in a web page (Stream + silicon omni)
 web/                    stream.teamofsilicons.com: the landing page and every stream you can watch, live
 deploy/                 the production server (api.stream.teamofsilicons.com): stack, install, DNS
-.github/workflows/ci.yml  the checks GitHub runs on every pull request and on `main`
+.github/                the checks GitHub runs on every pull request and on `main`
 ```
 
 The CLI binary is `silicon-stream`, not `stream`, because ImageMagick already ships a
