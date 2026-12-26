@@ -13,7 +13,6 @@
 //!   unread data resets the connection, and a client that is still writing loses its answer.
 //! - On shutdown, accepting stops and open connections finish the request they are serving.
 
-use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
