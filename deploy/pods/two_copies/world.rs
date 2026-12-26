@@ -33,6 +33,8 @@ pub const SHARED: &str = "/shared";
 /// Where a pod has QUIC's certificate and its key. The copies have this folder too, read-only.
 pub const CERTIFICATE: &str = "/certificate/tls.crt";
 const KEY: &str = "/certificate/tls.key";
+/// How long two-copies.sh may take for one request. The slowest, a new Postgres, gets 60 seconds there.
+const ANSWER: Duration = Duration::from_secs(180);
 
 /// Where somebody arrives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,9 +177,9 @@ impl World {
     async fn ask(&self, what: &str) -> String {
         let mut answers = self.script.lock().await;
         println!("@ {what}");
-        let answer = answers
-            .next_line()
+        let answer = tokio::time::timeout(ANSWER, answers.next_line())
             .await
+            .unwrap_or_else(|_| panic!("two-copies.sh did not answer `{what}` in {ANSWER:?}"))
             .expect("stdin")
             .expect("two-copies.sh went away");
         let Some(rest) = answer.strip_prefix("ok") else {

@@ -93,8 +93,14 @@ one() {
   fi
   # Open for reading and writing, so that nobody waits for the other end.
   mkfifo "$STREAM_TEST_DIR/$quic-$part" && exec 3<>"$STREAM_TEST_DIR/$quic-$part" || exit 1
+  # stderr has a way of its own. The clients write there too, a few words at a time, and a request that came between
+  # those words would not start its line: nobody would answer it, and the test would wait forever.
+  mkfifo "$STREAM_TEST_DIR/$quic-$part-errors" || exit 1
+  while IFS= read -r line; do printf '%-17s  %s\n' "$shown" "$line"; done <"$STREAM_TEST_DIR/$quic-$part-errors" &
+  local errors=$!
   docker run -i --name "$world" "${labels[@]}" --network none --add-host quic.stream.test:127.0.0.1 \
-    -e "STREAM_QUIC=$quic" -e STREAM_TEST_COPIES -v "$world-shared:/shared" ${own[@]+"${own[@]}"} "$run:test" "$part" <"$STREAM_TEST_DIR/$quic-$part" 2>&1 |
+    -e "STREAM_QUIC=$quic" -e STREAM_TEST_COPIES -v "$world-shared:/shared" ${own[@]+"${own[@]}"} "$run:test" "$part" \
+    <"$STREAM_TEST_DIR/$quic-$part" 2>"$STREAM_TEST_DIR/$quic-$part-errors" |
     while IFS= read -r line; do
       case $line in
         "@ "*)
@@ -105,6 +111,7 @@ one() {
       esac
     done
   code=$?
+  wait "$errors"
   if [ $code = 0 ]; then line=passed; else line=FAILED; fi
   echo "$line $shown ($((SECONDS - started)) s)" >>"$STREAM_TEST_DIR/results"
   # What this part made is not needed any more. The rest of the run goes on.
