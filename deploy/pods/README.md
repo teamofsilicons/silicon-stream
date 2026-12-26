@@ -64,7 +64,7 @@ Rust tests if something in the backend changed (`.github/workflows/pod.yml`). A 
 
 ## Run the test on your computer
 
-You need Docker and nothing else:
+You only need Docker:
 
 ```sh
 docker build -t stream-server .
