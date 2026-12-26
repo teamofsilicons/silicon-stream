@@ -80,10 +80,12 @@ jobs:
           docker image inspect stream-server:check --format '{{.Architecture}}, {{.Size}} bytes, user {{.Config.User}}'
           docker run --rm --read-only stream-server:check --version
 
+      - name: Two copies test, its program compiles
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked -p silicon-stream-cli --test two-copies -- -D warnings
+
       - name: Two copies test
         if: ${{ !cancelled() && steps.image.outcome == 'success' }}
         env:
           STREAM_IMAGE: stream-server:check
-        run: |
-          if [ ! -f deploy/pods/two-copies.sh ]; then echo "::warning::The two copies test is not there yet: nothing was checked."; exit 0; fi
-          bash deploy/pods/two-copies.sh
+        run: bash deploy/pods/two-copies.sh

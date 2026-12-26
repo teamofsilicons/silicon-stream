@@ -1,0 +1,16 @@
+saved       what one copy saves the other one knows at once, and it is still there after a restart
+move-data   the old state file arrives in Postgres and both copies use it
+api         every call in docs/openapi.json: normal, not signed in, somebody else, wrong input
+ws          everybody gets every frame, whichever copy they are on (WebSocket and HTTP)
+quic        the same with QUIC in every mix
+race        two people open the same new room on both copies at the same moment, 50 times (WebSocket)
+race-quic   the same with QUIC
+stop        a copy stops during requests, a quiet room and a running stream (WebSocket)
+stop-quic   the same with QUIC
+limit       a stopping copy does not wait longer than STREAM_DRAIN_SECONDS
+kill        a copy breaks without warning (WebSocket)
+kill-quic   the same with QUIC
+pause       a copy sleeps, another one takes its room, the first one wakes up: not one old frame (WebSocket)
+pause-quic  the same with QUIC
+listen      `silicon-stream listen` comes back by itself while both copies are replaced
+inner       nobody from outside can say that he is a copy

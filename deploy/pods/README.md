@@ -11,7 +11,7 @@ update. Any copy can stop at any moment.
 | `deploy/pod.yaml` | What Stream needs from the infrastructure |
 | `.env.example` | Every setting |
 | `two-copies.sh` | Tests two copies of the finished image |
-| `two_copies.rs`, `two_copies/` | The test's own program |
+| `two_copies.rs`, `two_copies/`, `test.Dockerfile` | The test's own program, its list of parts and its image |
 | `check-settings.py` | Checks that `.env.example` has every setting |
 
 ## How it works
@@ -44,7 +44,8 @@ bash deploy/pods/two-copies.sh ws stop    # only these parts
 ```
 
 The script builds the image, starts Postgres and two copies with a read-only disk for every part, and checks what `two-copies.sh --list` says. It
-opens no ports on your computer and removes everything it started, also after a failure. All people, rooms and neighbours in it are made up.
+opens no ports on your computer, its containers can't reach the internet, and it removes everything it started, also after a failure. All people,
+rooms and neighbours in it are made up.
 
 | Setting | What it does |
 |---|---|

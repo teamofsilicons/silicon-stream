@@ -1,0 +1,173 @@
+#!/bin/bash
+# Tests two copies of the finished image against each other. It needs Docker and nothing else.
+#
+#   two-copies.sh              every part
+#   two-copies.sh --list       the parts, and what each one checks
+#   two-copies.sh ws stop      only these parts
+#
+#   STREAM_IMAGE=name          test this image, don't build one
+#   STREAM_PARTS_AT_ONCE=4     how many parts run side by side
+#
+# Every part has its own small world: a container with the test program (it plays the people, the neighbours
+# and the load balancers), Postgres, and the copies. They share the test program's network, which leads
+# nowhere: no port is opened on this computer, and nothing can call anybody outside. The test program asks
+# this script to start and stop containers: a line "@ ..." from it, one line back.
+#
+# Everything has the label stream-two-copies=<this run>, and is removed at the end, also after a failure.
+
+set -u -o pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+postgres=postgres:17-alpine
+
+parts() { cut -d" " -f1 "$here/two_copies/parts.txt"; }
+
+# ---- one part: `two-copies.sh --one <run> <part>`, started by the script itself ----------------------------
+
+base64_line() { base64 | tr -d '\n'; }
+
+answer() {
+  local verb=$1 n name out code setting
+  shift
+  case $verb in
+    postgres)
+      docker run -d --name "$world-postgres" --label "$label" --network "container:$world" \
+        --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD=test "$postgres" >/dev/null || return 1
+      for n in $(seq 120); do
+        docker exec "$world-postgres" pg_isready -q -h 127.0.0.1 -U postgres && { echo ok; return; }
+        sleep 0.5
+      done
+      return 1
+      ;;
+    run) # a command of the image, to its end
+      out=$(docker run --rm --label "$label" "${pod[@]}" "$STREAM_IMAGE" "$@" 2>&1)
+      code=$?
+      echo "ok $code $(printf '%s' "$out" | base64_line)"
+      ;;
+    start) # a copy, with settings
+      name=$world-copy$1
+      shift
+      local settings=()
+      for setting in "$@"; do settings+=(-e "$setting"); done
+      docker run -d --name "$name" --label "$label" "${pod[@]}" "${settings[@]}" "$STREAM_IMAGE" serve >/dev/null || return 1
+      echo ok
+      ;;
+    term) docker kill -s TERM "$world-copy$1" >/dev/null && echo ok ;;
+    kill) docker kill "$world-copy$1" >/dev/null && echo ok ;;
+    pause) docker pause "$world-copy$1" >/dev/null && echo ok ;;
+    unpause) docker unpause "$world-copy$1" >/dev/null && echo ok ;;
+    rm) docker rm -f -v "$world-copy$1" >/dev/null && echo ok ;;
+    state) out=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$world-copy$1") && echo "ok $out" ;;
+    memory) out=$(docker stats --no-stream --format '{{.MemUsage}}' "$world-copy$1") && echo "ok $out" ;;
+    logs) out=$(docker logs "$world-copy$1" 2>&1 | base64_line) && echo "ok $out" ;;
+    sql) out=$(printf '%s' "$1" | base64 -d | docker exec -i "$world-postgres" psql -U postgres -Atq | base64_line) && echo "ok $out" ;;
+    *) return 1 ;;
+  esac
+}
+
+one() {
+  local part=$1 line started=$SECONDS code
+  world=$run-$part
+  # The server's image runs the way a pod does: read-only disk, no rights, little memory.
+  pod=(--read-only --cap-drop ALL --security-opt no-new-privileges --memory 512m --network "container:$world"
+    -v "$world-shared:/shared:ro" -e STREAM_COPY_SECRET
+    -e "DATABASE_URL=postgres://postgres:test@127.0.0.1:5432/postgres")
+  docker volume create --label "$label" "$world-shared" >/dev/null || exit 1
+  # Open for reading and writing, so that nobody waits for the other end.
+  mkfifo "$STREAM_TEST_DIR/$part" && exec 3<>"$STREAM_TEST_DIR/$part" || exit 1
+  docker run -i --name "$world" --label "$label" --network none --add-host quic.stream.test:127.0.0.1 \
+    -v "$world-shared:/shared" "$run:test" "$part" <"$STREAM_TEST_DIR/$part" 2>&1 |
+    while IFS= read -r line; do
+      case $line in
+        "@ "*)
+          # shellcheck disable=SC2086 # words on purpose: no setting here has a space
+          answer ${line#@ } >&3 || echo "failed" >&3
+          ;;
+        *) printf '%-10s  %s\n' "$part" "$line" ;;
+      esac
+    done
+  code=$?
+  if [ $code = 0 ]; then line=passed; else line=FAILED; fi
+  echo "$line $part ($((SECONDS - started)) s)" >>"$STREAM_TEST_DIR/results"
+  # What this part made is not needed any more. The rest of the run goes on.
+  local names
+  names=$(docker ps -aq --filter "label=$label" --filter "name=^$world(-|$)")
+  # shellcheck disable=SC2086
+  [ -z "$names" ] || docker rm -f -v $names >/dev/null 2>&1
+  exit $code
+}
+
+if [ "${1:-}" = --one ]; then
+  run=$2
+  label=stream-two-copies=$run
+  one "$3"
+fi
+
+# ---- the whole run -----------------------------------------------------------------------------------------
+
+if [ "${1:-}" = --list ]; then
+  cat "$here/two_copies/parts.txt"
+  exit
+fi
+
+wanted=("$@")
+if [ $# = 0 ]; then
+  while IFS= read -r name; do wanted+=("$name"); done < <(parts)
+fi
+for name in "${wanted[@]}"; do
+  grep -qxe "$name" <(parts) || { echo "no such part: $name. Try --list" >&2; exit 2; }
+done
+docker version >/dev/null || { echo "Docker does not answer" >&2; exit 1; }
+
+run=stream-two-copies-$$-$RANDOM
+label=stream-two-copies=$run
+STREAM_TEST_DIR=$(mktemp -d)
+export STREAM_TEST_DIR
+
+clean_up() {
+  trap - EXIT INT TERM
+  local ids
+  # Only the parts of this run. They would start new containers.
+  pkill -f -- "--one $run" 2>/dev/null
+  ids=$(docker ps -aq --filter "label=$label" --filter status=paused)
+  # shellcheck disable=SC2086
+  [ -z "$ids" ] || docker unpause $ids >/dev/null 2>&1
+  ids=$(docker ps -aq --filter "label=$label")
+  # shellcheck disable=SC2086
+  [ -z "$ids" ] || docker rm -f -v $ids >/dev/null 2>&1
+  ids=$(docker volume ls -q --filter "label=$label")
+  # shellcheck disable=SC2086
+  [ -z "$ids" ] || docker volume rm -f $ids >/dev/null 2>&1
+  ids=$(docker image ls -q "$run")
+  # shellcheck disable=SC2086
+  [ -z "$ids" ] || docker image rm -f $ids >/dev/null 2>&1
+  rm -rf "$STREAM_TEST_DIR"
+}
+trap clean_up EXIT
+trap 'exit 130' INT TERM
+
+# Good only for this run. Never on a command line.
+STREAM_COPY_SECRET=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+export STREAM_COPY_SECRET
+
+echo "building"
+docker build -q -t "$run:test" -f "$here/test.Dockerfile" "$root" >"$STREAM_TEST_DIR/build-test" 2>&1 &
+building=$!
+if [ -z "${STREAM_IMAGE:-}" ]; then
+  export STREAM_IMAGE=$run:server
+  docker build -q -t "$STREAM_IMAGE" "$root" >"$STREAM_TEST_DIR/build-server" 2>&1 ||
+    { tail -60 "$STREAM_TEST_DIR/build-server"; echo "the server's image does not build"; exit 1; }
+fi
+export STREAM_IMAGE
+wait $building || { tail -60 "$STREAM_TEST_DIR/build-test"; echo "the test's image does not build"; exit 1; }
+docker image inspect "$postgres" >/dev/null 2>&1 || docker pull -q "$postgres" >/dev/null || exit 1
+echo "image: $(docker image inspect -f '{{.Architecture}}, {{.Size}} bytes, user {{.Config.User}}' "$STREAM_IMAGE")"
+
+printf '%s\n' "${wanted[@]}" | xargs -P "${STREAM_PARTS_AT_ONCE:-4}" -n 1 bash "$here/two-copies.sh" --one "$run" &
+wait $!
+
+echo
+sort "$STREAM_TEST_DIR/results"
+passed=$(grep -c '^passed ' "$STREAM_TEST_DIR/results")
+echo "$passed of ${#wanted[@]} parts passed"
+[ "$passed" = "${#wanted[@]}" ]
