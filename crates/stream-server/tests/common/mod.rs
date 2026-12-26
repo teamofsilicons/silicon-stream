@@ -144,7 +144,7 @@ impl FakeAccounts {
             introspections: Default::default(),
             introspection_down: Default::default(),
             jwks_uri: Default::default(),
-            jwks: std::sync::RwLock::new(Jwks::new(vec![Jwk::ed25519("k1", x)])),
+            jwks: std::sync::RwLock::new(Jwks::new(ISSUER, vec![Jwk::ed25519("k1", x)])),
             fetches: std::sync::atomic::AtomicUsize::new(0),
             jwks_delay_ms: std::sync::atomic::AtomicU64::new(0),
         });

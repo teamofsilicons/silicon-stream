@@ -25,7 +25,7 @@ authors = ["Team of Silicons"]
 #   (`tls_backend_preconfigured`), so apps compile no aws-lc-rs. It installs no process
 #   default provider (that is the host app's choice); reqwest would panic without one if it
 #   ever built its own TLS config, which is why the config is always preconfigured.
-# - silicon-accounts-client 0.9 depends on reqwest 0.13 with its `rustls` feature, which
+# - silicon-accounts-client 0.10 depends on reqwest 0.13 with its `rustls` feature, which
 #   always enables aws-lc-rs. So both ring and aws-lc-rs are compiled into the server and
 #   the CLI, and rustls has two providers enabled there. Consequence: never call
 #   `rustls::ClientConfig::builder()` / `ServerConfig::builder()` (they panic when two
@@ -72,7 +72,8 @@ rustls-platform-verifier = "0.7.1"
 secrecy = "0.10.3"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
-silicon-accounts-client = "0.9.1"
+# 0.10.0, which is not on crates.io yet.
+silicon-accounts-client = { git = "https://github.com/teamofsilicons/silicon-accounts", rev = "595da90ad98bf89e1e59ab2104083524ed0bb684" }
 silicon-ting-client = "0.4.0"
 # Postgres (the server only). The ring feature, so it brings no third TLS provider; sqlx names
 # the provider itself and reads the trusted certificates of the system.

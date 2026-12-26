@@ -79,16 +79,11 @@ pub enum LookupError {
     Unavailable(String),
 }
 
-/// What makes a token Silicon Accounts' own: the issuer it names and the keys that sign it.
-/// The issuer is a name Accounts publishes, not the address it is called at.
-struct Trusted {
-    issuer: String,
-    jwks: Jwks,
-}
-
 #[derive(Default)]
 struct KeySet {
-    keys: Option<Arc<Trusted>>,
+    /// What makes a token Silicon Accounts' own: the keys that sign it, and the issuer it names
+    /// ([`Jwks::issuer`]). That is a name Accounts publishes, not the address it is called at.
+    keys: Option<Arc<Jwks>>,
     fetched: Option<Instant>,
     failed: Option<Instant>,
 }
@@ -176,25 +171,17 @@ impl Accounts {
         let fresh;
         let mut options = VerifyOptions::for_app(&self.app_id);
         options.leeway_seconds = 0;
-        let (claims, issuer) = match verify_access_token(&keys.jwks, token, &options) {
-            Ok(claims) => (claims, &keys.issuer),
+        let claims = match verify_access_token(&keys, token, &options) {
+            Ok(claims) => claims,
             Err(e) if is_key_problem(&e) => {
                 fresh = self.keys(true).await?;
                 if Arc::ptr_eq(&fresh, &keys) {
                     return Err(token_error(&e));
                 }
-                let claims = verify_access_token(&fresh.jwks, token, &options)
-                    .map_err(|e| token_error(&e))?;
-                (claims, &fresh.issuer)
+                verify_access_token(&fresh, token, &options).map_err(|e| token_error(&e))?
             }
             Err(e) => return Err(token_error(&e)),
         };
-        if claims.iss.trim().trim_end_matches('/') != issuer {
-            return Err(AuthError::invalid(
-                format!("The access token was not issued by {issuer}."),
-                "Sign in to the Silicon Accounts instance this server trusts (see GET /v1/meta).",
-            ));
-        }
         let bad_claims = |what: &str| {
             AuthError::invalid(
                 format!("The access token's `{what}` claim is not valid."),
@@ -267,13 +254,11 @@ impl Accounts {
     }
 
     /// Reads the issuer and signing keys Silicon Accounts publishes.
-    async fn trusted(&self) -> anyhow::Result<Trusted> {
+    async fn trusted(&self) -> anyhow::Result<Jwks> {
         let discovery = self.client.oidc_discovery().await?;
-        let issuer = discovery.issuer.trim().trim_end_matches('/').to_owned();
-        anyhow::ensure!(!issuer.is_empty(), "openid-configuration names no issuer");
         let jwks_uri = url::Url::parse(&discovery.jwks_uri)?;
         check_private(&jwks_uri).with_context(|| format!("jwks_uri is {jwks_uri}"))?;
-        let jwks = self
+        let published: Jwks = self
             .http
             .get(jwks_uri)
             .send()
@@ -281,10 +266,10 @@ impl Accounts {
             .error_for_status()?
             .json()
             .await?;
-        Ok(Trusted { issuer, jwks })
+        Ok(Jwks::new(discovery.issuer, published.keys))
     }
 
-    async fn keys(&self, force: bool) -> Result<Arc<Trusted>, AuthError> {
+    async fn keys(&self, force: bool) -> Result<Arc<Jwks>, AuthError> {
         if !force && let Some(keys) = read(&self.jwks).keys.clone() {
             return Ok(keys);
         }
@@ -316,7 +301,11 @@ impl Accounts {
                 state.keys = Some(keys.clone());
                 state.fetched = Some(Instant::now());
                 state.failed = None;
-                tracing::debug!(issuer = %keys.issuer, keys = keys.jwks.keys.len(), "fetched the Silicon Accounts keys");
+                tracing::debug!(
+                    issuer = keys.issuer,
+                    keys = keys.keys.len(),
+                    "fetched the Silicon Accounts keys"
+                );
                 Ok(keys)
             }
             Err(e) => {
