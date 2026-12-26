@@ -2,7 +2,8 @@
 
 Last updated: 2026-12-26
 
-A **pod** is one running copy of the server in its own small box. Stream runs as two or more copies. Any copy can stop at any moment.
+A **pod** is one running copy of the server in its own small box. Stream runs as one to six copies, and as two during every
+update. Any copy can stop at any moment.
 
 | File | What it is |
 |---|---|

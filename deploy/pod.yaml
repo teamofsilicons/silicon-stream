@@ -44,8 +44,9 @@ optional:
   - RUST_LOG
 calls: [accounts, organizations, contacts, ting]
 size: { cpu: 100m, memory: 128Mi, memory_limit: 512Mi }
-# Two at least, so that a room finds another copy at once when one stops.
-scale: { min: 2, max: 6, cpu_percent: 70 }
+# One copy is enough while little happens. During an update the new copy starts before the old one stops, so rooms
+# still have somewhere to go.
+scale: { min: 1, max: 6, cpu_percent: 70 }
 max_request_mb: 2
 max_request_seconds: 30
 # WebSocket and QUIC. Copies pass live connections on to each other, so they must reach each other on TCP 8080
