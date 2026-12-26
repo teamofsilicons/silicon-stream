@@ -4,12 +4,30 @@
 #   deploy/pods/test.sh IMAGE
 #
 # It ends with 0 only when every part passed, and never when it tested nothing. It needs Docker.
-# It runs one copy, as Stream runs now. two-copies.sh says what is in it, and also tests two copies.
+# two-copies.sh does the work and says what is in it.
 
-set -eu
+set -u
 if [ $# != 1 ] || [ -z "$1" ]; then
   echo "usage: deploy/pods/test.sh IMAGE" >&2
   exit 2
 fi
 docker image inspect "$1" >/dev/null || { echo "there is no image $1 on this machine" >&2; exit 1; }
-STREAM_IMAGE=$1 exec bash "$(dirname "$0")/two-copies.sh" --copies 1 --quic on
+export STREAM_IMAGE=$1
+here=$(dirname "$0")
+
+# All three run, also after one that failed: one run shows everything that is wrong.
+failed=()
+run() {
+  echo "==== $1"
+  bash "$here/two-copies.sh" "${@:2}" || failed+=("$1")
+  echo
+}
+run "one copy" --copies 1
+run "two copies" --copies 2
+run "one copy without QUIC" --copies 1 --quic off
+
+if [ ${#failed[@]} != 0 ]; then
+  printf 'FAILED %s\n' "${failed[@]}"
+  exit 1
+fi
+echo "everything passed"

@@ -6,7 +6,8 @@
 
 mod common;
 
-use std::sync::Arc;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
@@ -18,6 +19,7 @@ use silicon_stream_proto::{
     write_record,
 };
 use silicon_stream_server::Config;
+use tokio::net::UdpSocket;
 use uuid::Uuid;
 
 const MAX: u32 = 1024 * 1024;
@@ -560,6 +562,91 @@ async fn a_copy_that_dies_without_a_word_loses_its_rooms_to_the_other() {
             .await;
     assert_eq!(status, StatusCode::ACCEPTED);
     assert_eq!(&bob.frame().await.payload[..], b"on");
+    m.end().await;
+}
+
+/// Passes a person's packets on to a copy, as a load balancer does, and keeps the last one.
+struct Relay {
+    addr: SocketAddr,
+    copy: Arc<Mutex<SocketAddr>>,
+    last: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Relay {
+    async fn to(copy: SocketAddr) -> Self {
+        let outside = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let inside = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let relay = Self {
+            addr: outside.local_addr().unwrap(),
+            copy: Arc::new(Mutex::new(copy)),
+            last: Arc::default(),
+        };
+        let (copy, last) = (relay.copy.clone(), relay.last.clone());
+        tokio::spawn(async move {
+            let (mut up, mut down) = (vec![0; 65536], vec![0; 65536]);
+            let mut person = None;
+            loop {
+                tokio::select! {
+                    got = outside.recv_from(&mut up) => {
+                        let (len, from) = got.unwrap();
+                        person = Some(from);
+                        *last.lock().unwrap() = up[..len].to_vec();
+                        let copy = *copy.lock().unwrap();
+                        inside.send_to(&up[..len], copy).await.unwrap();
+                    }
+                    got = inside.recv_from(&mut down) => {
+                        let (len, _) = got.unwrap();
+                        if let Some(person) = person {
+                            outside.send_to(&down[..len], person).await.unwrap();
+                        }
+                    }
+                }
+            }
+        });
+        relay
+    }
+}
+
+/// Whether anything comes back when a stranger sends this packet to a copy.
+async fn is_answered(packet: &[u8], copy: SocketAddr) -> bool {
+    let stranger = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    stranger.send_to(packet, copy).await.unwrap();
+    let mut answer = [0; 2048];
+    let answer = stranger.recv_from(&mut answer);
+    tokio::time::timeout(Duration::from_millis(300), answer)
+        .await
+        .is_ok()
+}
+
+/// Only for a copy that is gone may another one say "this connection is over". Otherwise
+/// somebody who can read a person's packets could end the connection with the wrong copy's
+/// answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_copy_ends_a_connection_only_when_its_copy_is_gone() {
+    let Some(mut m) = Mixed::new().await else {
+        return;
+    };
+    let room = open_room(&m.p).await;
+    let relay = Relay::to(m.p.quic).await;
+    m.p.quic = relay.addr;
+    let mut alice = m.p.quic(&ALICE, room).await;
+    alice.open_track("chat", Mode::Reliable, None).await;
+    let read = relay.last.lock().unwrap().clone();
+    assert_eq!(read[0] & 0x80, 0, "not a packet of an open connection");
+
+    // For longer than it takes the other copy to ask Postgres.
+    for _ in 0..6 {
+        assert!(!is_answered(&read, m.b.quic).await, "the connection lives");
+    }
+    alice.open_track("still here", Mode::Reliable, None).await;
+
+    // Now the copy dies, and the load balancer sends its people to the other one.
+    m.program.signal("KILL");
+    m.program.ended(Duration::from_secs(5)).await;
+    *relay.copy.lock().unwrap() = m.b.quic;
+    let ended = tokio::time::timeout(Duration::from_secs(15), alice.conn.closed()).await;
+    let ended = ended.expect("nobody told her");
+    assert!(matches!(ended, quinn::ConnectionError::Reset), "{ended}");
     m.end().await;
 }
 
