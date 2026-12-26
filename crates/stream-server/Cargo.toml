@@ -30,6 +30,7 @@ hyper = { version = "1.12.0", features = ["server", "http1"] }
 hyper-util = { version = "0.1.21", features = ["tokio", "server", "service"] }
 lru.workspace = true
 quinn.workspace = true
+quinn-proto.workspace = true
 # HMAC: copies prove to each other that they are copies. Already in the tree (rustls, quinn).
 ring = "0.17.14"
 rcgen.workspace = true

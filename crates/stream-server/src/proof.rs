@@ -48,6 +48,14 @@ impl FromStr for CopySecret {
     }
 }
 
+/// What a QUIC endpoint needs to recognize connections of a copy that died.
+pub struct QuicKeys {
+    /// Marks the connection ids this server gives out.
+    pub ids: u64,
+    /// Makes the token that ends a connection the server no longer knows.
+    pub reset: hmac::Key,
+}
+
 impl CopySecret {
     /// One or two values of at least 32 characters.
     pub fn check(&self) -> anyhow::Result<()> {
@@ -60,6 +68,18 @@ impl CopySecret {
 
     fn sign(&self, message: &[u8]) -> Option<hmac::Tag> {
         self.keys.first().map(|key| hmac::sign(key, message))
+    }
+
+    /// The keys of the QUIC endpoint. They stay the same after a restart, so a new copy at the
+    /// same address can tell people of a copy that died that their connection is over. They are
+    /// made from the first value; `None` never happens after [`Self::check`].
+    pub fn quic_keys(&self) -> Option<QuicKeys> {
+        let ids = self.sign(b"silicon-stream quic connection ids")?;
+        let reset = self.sign(b"silicon-stream quic stateless reset")?;
+        Some(QuicKeys {
+            ids: u64::from_le_bytes(ids.as_ref().get(..8)?.try_into().ok()?),
+            reset: hmac::Key::new(hmac::HMAC_SHA256, reset.as_ref()),
+        })
     }
 
     /// Compares in constant time.

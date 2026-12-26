@@ -34,10 +34,16 @@ impl World {
 
     /// Starts a copy of the program, in development mode for its certificate.
     async fn start(&self) -> (Program, TestServer) {
+        self.start_at("127.0.0.1:0").await
+    }
+
+    /// The same with this address for QUIC.
+    async fn start_at(&self, quic: &str) -> (Program, TestServer) {
         let cert = self.dir.path().join(format!("{}.pem", Uuid::new_v4()));
         let more = [
             ("STREAM_DEV", "1"),
             ("STREAM_DEV_CERT_OUT", cert.to_str().unwrap()),
+            ("STREAM_QUIC_ADDR", quic),
         ];
         let program = Program::start(&[&self.settings()[..], &more[..]].concat()).await;
         let clients = program.clients(&self.accounts, &std::fs::read_to_string(&cert).unwrap());
@@ -190,6 +196,30 @@ async fn meta(t: &TestServer) -> (MetaToday, Meta) {
     assert_eq!(today.limits.max_frame_bytes, 1024 * 1024);
     assert_eq!(today.quic.alpn, "silicon-stream/1");
     (today, serde_json::from_value(body).unwrap())
+}
+
+/// A copy that was killed could tell nobody. The next one at its address does: QUIC clients do
+/// not have to find out by themselves, which takes them 30 seconds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_copy_ends_the_quic_connections_of_a_killed_one() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let (mut old, t) = world.start().await;
+    let room = open_room(&t, "kept").await;
+    let viewer = t.quic(&BOB, room.id).await;
+    old.signal("KILL");
+    old.ended(Duration::from_secs(5)).await;
+    let (new, t) = world.start_at(&t.quic.to_string()).await;
+    let ended = tokio::time::timeout(Duration::from_secs(12), viewer.conn.closed()).await;
+    let ended = ended.expect("the client still waits");
+    assert!(matches!(ended, quinn::ConnectionError::Reset), "{ended:?}");
+    // Its own connections stay.
+    let mut alice = t.quic(&ALICE, room.id).await;
+    assert!(alice.try_msg(Duration::from_secs(6)).await.is_none());
+    assert!(alice.conn.close_reason().is_none());
+    drop(new);
+    world.database.end().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

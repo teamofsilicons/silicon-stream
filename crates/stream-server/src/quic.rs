@@ -35,6 +35,7 @@ use crate::hub::Hub;
 use crate::live::{Dropped, Inbound, Src};
 use crate::outbox::{Close, Item, Lossy, Next, Outbox, Wire};
 use crate::pass_quic;
+use crate::proof::CopySecret;
 use crate::session::{Entered, Flow, Hello, Session, SessionCtx, StreamGuard, enter};
 use crate::socket::Wakefulness;
 use crate::tls;
@@ -96,7 +97,8 @@ pub fn endpoint(
     transport.datagram_send_buffer_size(DATAGRAM_SEND_BUFFER);
     let copies = config.database_url.is_some();
     let server = tls::quic_server_config(certs, transport, copies)?;
-    let endpoint = crate::socket::endpoint(server, config.quic_addr, awake).map_err(|e| {
+    let keys = config.copy_secret.as_ref().and_then(CopySecret::quic_keys);
+    let endpoint = crate::socket::endpoint(server, config.quic_addr, awake, keys).map_err(|e| {
         anyhow::anyhow!(
             "binding QUIC to {} (STREAM_QUIC_ADDR): {e}",
             config.quic_addr

@@ -119,6 +119,9 @@ does not matter which one a person reaches.
 - **Without an answer from Postgres** rooms stand still when their time is over, and go on when
   it answers again. After three minutes everybody is told to connect again.
 - **When a copy dies**, its rooms can start on another one after `STREAM_OWNERSHIP_SECONDS`.
+  WebSockets end with it. QUIC has no such sign, so the next copy at the same address answers old
+  connections with a stateless reset: the keys for that come from `STREAM_COPY_SECRET`, each with
+  a label of its own.
 - **When a copy stops** and another one is there, it gives its rooms away one after the other,
   those with an open track when that closes or after `STREAM_DRAIN_SECONDS`. When there is no
   other copy it does not wait: everybody is told to connect again at once, and it ends within
