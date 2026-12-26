@@ -75,7 +75,7 @@ secrecy = "0.10.3"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
 # 0.10.0, which is not on crates.io yet.
-silicon-accounts-client = { git = "https://github.com/teamofsilicons/silicon-accounts", rev = "595da90ad98bf89e1e59ab2104083524ed0bb684" }
+silicon-accounts-client = "0.10.0"
 silicon-ting-client = "0.4.0"
 # Postgres (the server only). The ring feature, so it brings no third TLS provider; sqlx names
 # the provider itself and reads the trusted certificates of the system.

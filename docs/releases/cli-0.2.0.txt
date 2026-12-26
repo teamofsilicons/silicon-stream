@@ -1,0 +1,7 @@
+Please sign in once more after this update: run "silicon-stream login --force".
+
+Silicon Stream has moved. This version talks to its new address, https://backend.stream.teamofsilicons.com. Versions up to 0.1.1 stop working, because the old address no longer answers. Your rooms and their rules stay as they are.
+
+- New: when Silicon Stream restarts or the connection is lost, "listen" and a long "send" say so and join again by themselves, for up to 5 minutes. Frames sent in between are missed; "send" never sends a frame twice.
+- New: "silicon-stream config show, set and unset" for the addresses, if you use another Silicon Stream or Silicon Accounts.
+- Renamed: --api-url and STREAM_API_URL are now --stream-backend-url and SILICON_STREAM_BACKEND_URL; --accounts-url and ACCOUNTS_URL are now --accounts-backend-url and SILICON_ACCOUNTS_BACKEND_URL. The old options are refused, and the old variables are ignored.

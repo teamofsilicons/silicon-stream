@@ -1,7 +1,8 @@
 [package]
 name = "silicon-stream-cli"
 description = "silicon-stream: the Silicon Stream command line, for Carbons and Silicons"
-version.workspace = true
+# Its own number: a release of the command line needs no new server.
+version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
