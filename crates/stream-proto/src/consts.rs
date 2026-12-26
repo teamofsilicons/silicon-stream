@@ -57,8 +57,10 @@ pub const DEFAULT_MAX_ROOMS_PER_OWNER: u32 = 200;
 /// Default `STREAM_MAX_TRACKS_PER_SESSION`.
 pub const DEFAULT_MAX_TRACKS_PER_SESSION: u32 = 32;
 /// Default `STREAM_MAX_SESSIONS_PER_ACCOUNT`: live sessions of one account across all rooms
-/// and transports (HTTP virtual sessions included).
-pub const DEFAULT_MAX_SESSIONS_PER_ACCOUNT: u32 = 2048;
+/// and transports (HTTP virtual sessions included). One for each room an account may own
+/// ([`DEFAULT_MAX_ROOMS_PER_OWNER`]), and below [`DEFAULT_MAX_MEMBERS`], so that one account
+/// cannot fill a room.
+pub const DEFAULT_MAX_SESSIONS_PER_ACCOUNT: u32 = 200;
 /// Default `STREAM_MAX_CONNECTIONS`: concurrent QUIC + WebSocket connections per server.
 pub const DEFAULT_MAX_CONNECTIONS: u32 = 10_000;
 

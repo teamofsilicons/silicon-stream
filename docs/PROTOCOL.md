@@ -510,7 +510,7 @@ ignored.
 **hello**: join `room` with an access token. `receive: false` makes a send-only session that
 gets no frames (it still gets control messages, and must read them). `client` is a free-form
 name/version for logs. One account may have at most `STREAM_MAX_SESSIONS_PER_ACCOUNT` live
-sessions on a server (2048 by default, across all rooms and transports, HTTP virtual sessions
+sessions on a server (200 by default, across all rooms and transports, HTTP virtual sessions
 included); a `hello` beyond that is `kicked` `too_many_sessions`.
 
 ```json client
@@ -781,7 +781,7 @@ Content-Type: text/plain
 | `max_tracks_per_session` | 32 default | server config |
 | `max_members` | 256 sessions per room default | server config, `GET /v1/meta` |
 | `max_rooms_per_owner` | 200 default | server config, `GET /v1/meta` |
-| sessions per account | 2048 live sessions default | server config (`STREAM_MAX_SESSIONS_PER_ACCOUNT`); `kicked` / `409` `too_many_sessions` |
+| sessions per account | 200 live sessions default | server config (`STREAM_MAX_SESSIONS_PER_ACCOUNT`); `kicked` / `409` `too_many_sessions` |
 | connections per server | 10000 QUIC + WebSocket default | server config (`STREAM_MAX_CONNECTIONS`); QUIC `CONNECTION_REFUSED`, WebSocket `503 server_busy` |
 | reliable tracks per room | 512 open at a time | fixed; `too_many_tracks` |
 | unidirectional streams a QUIC client allows | ≥ 1024 | no credit for 10 s kicks `too_slow` |

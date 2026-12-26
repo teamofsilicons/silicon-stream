@@ -243,7 +243,7 @@ session per (account, room) with `via: "http"`, opening the named track on first
   forever.
 - Defaults (env-overridable): `STREAM_MAX_FRAME_BYTES` 1 MiB, `STREAM_MAX_MEMBERS` 256 per room,
   `STREAM_MAX_ROOMS_PER_OWNER` 200, `STREAM_MAX_TRACKS_PER_SESSION` 32,
-  `STREAM_MAX_SESSIONS_PER_ACCOUNT` 2048 (live sessions of one account across all rooms and
+  `STREAM_MAX_SESSIONS_PER_ACCOUNT` 200 (live sessions of one account across all rooms and
   transports, HTTP virtual sessions included; beyond it `hello` is kicked `too_many_sessions`
   and HTTP send answers `409 too_many_sessions`), `STREAM_MAX_CONNECTIONS` 10000 (concurrent
   QUIC + WebSocket connections; beyond it new ones are refused before any token check: QUIC

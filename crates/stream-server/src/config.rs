@@ -442,7 +442,8 @@ mod tests {
         assert_eq!(c.accounts_app_secret.as_ref().unwrap().expose(), "sa_app_x");
         let d = Config::default();
         assert_eq!(d.max_members, DEFAULT_MAX_MEMBERS);
-        assert_eq!(d.max_sessions_per_account, 2048);
+        assert_eq!(d.max_sessions_per_account, 200);
+        assert!(d.max_sessions_per_account < d.max_members);
         assert_eq!(d.max_connections, 10_000);
         let caps = Config::try_parse_from([
             "stream-server",

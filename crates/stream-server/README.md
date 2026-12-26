@@ -70,10 +70,13 @@ dates, rewritten after every change. Who is connected, open tracks and frames ar
 
 ## Things that surprise people
 
-- **It must reach Silicon Accounts all the time.** Every request and every minute of a session is checked
-  there. If Accounts does not answer the minute check, the session is closed as `unauthorized`.
-- **A slow listener is disconnected, not waited for.** When its queue is full, lossy frames are dropped;
-  a full queue of reliable frames closes the session as `too_slow`.
+- **It needs Silicon Accounts to let anyone in.** It asks Accounts about each token and remembers a yes for
+  30 seconds. Live sessions are checked every minute. A token that was revoked early can still work for 30
+  seconds, and a live session for 90. If Accounts does not answer, new tokens are refused, but live sessions
+  go on until their token expires.
+- **A slow listener is disconnected, not waited for.** When its queue is full, the oldest
+  lossy frames are dropped, as is any that waited longer than a second. A full queue of reliable frames
+  closes the session as `too_slow`.
 - **A room you may not join looks the same as one that does not exist** (404).
 - **Any website may call the API from a browser.** Cookies are never accepted, only bearer tokens.
 - **HTTP here has no TLS.** Put a proxy in front. QUIC does its own TLS.
