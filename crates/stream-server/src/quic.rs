@@ -31,11 +31,11 @@ use tokio::task::JoinSet;
 
 use crate::SERVER_SHUTDOWN;
 use crate::config::Config;
+use crate::conn_ids::ConnectionIds;
 use crate::hub::Hub;
 use crate::live::{Dropped, Inbound, Src};
 use crate::outbox::{Close, Item, Lossy, Next, Outbox, Wire};
 use crate::pass_quic;
-use crate::proof::CopySecret;
 use crate::session::{Entered, Flow, Hello, Session, SessionCtx, StreamGuard, enter};
 use crate::socket::Wakefulness;
 use crate::tls;
@@ -77,6 +77,7 @@ pub fn endpoint(
     config: &Config,
     certs: Arc<tls::CertStore>,
     awake: Arc<Wakefulness>,
+    ids: Option<Arc<ConnectionIds>>,
 ) -> anyhow::Result<quinn::Endpoint> {
     let mut transport = quinn::TransportConfig::default();
     // The control stream is the only bidirectional stream; further ones are never accepted.
@@ -97,8 +98,7 @@ pub fn endpoint(
     transport.datagram_send_buffer_size(DATAGRAM_SEND_BUFFER);
     let copies = config.database_url.is_some();
     let server = tls::quic_server_config(certs, transport, copies)?;
-    let keys = config.copy_secret.as_ref().and_then(CopySecret::quic_keys);
-    let endpoint = crate::socket::endpoint(server, config.quic_addr, awake, keys).map_err(|e| {
+    let endpoint = crate::socket::endpoint(server, config.quic_addr, awake, ids).map_err(|e| {
         anyhow::anyhow!(
             "binding QUIC to {} (STREAM_QUIC_ADDR): {e}",
             config.quic_addr

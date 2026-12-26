@@ -81,8 +81,8 @@ pub enum Renewed {
     Rooms {
         /// The rooms Postgres says are its own.
         rooms: Vec<Uuid>,
-        /// How long the asked copies still own their rooms.
-        peers: Vec<(Uuid, Duration)>,
+        /// All copies Postgres knows, and how long each one still owns its rooms (zero: over).
+        copies: Vec<(Uuid, Duration)>,
         /// The homes of the asked rooms.
         homes: Vec<(Uuid, Uuid)>,
     },
@@ -216,8 +216,8 @@ impl Store {
     }
 
     /// "I am alive": moves this copy's time forward, writes the counts that changed, and reads
-    /// which rooms are still its own, how long `peers` own theirs, and who has the rooms in
-    /// `passing`.
+    /// which rooms are still its own, how long the other copies own theirs, and who has the
+    /// rooms in `passing`.
     ///
     /// The rooms are read by a statement of their own, after this copy's row is written: if
     /// another copy just took one, the write waited for it, and the list no longer has it.
@@ -226,7 +226,6 @@ impl Store {
         me: Uuid,
         lease: Duration,
         counts: &[(Uuid, u32, u32)],
-        peers: &[Uuid],
         passing: &[Uuid],
     ) -> Result<Renewed> {
         let mut tx = self.own.begin().await?;
@@ -261,17 +260,14 @@ impl Store {
             .bind(me)
             .fetch_all(&mut *tx)
             .await?;
-        let mut left = Vec::new();
-        if !peers.is_empty() {
-            let rows: Vec<(Uuid, f64)> = sqlx::query_as(
-                "SELECT id, extract(epoch FROM valid_until - clock_timestamp())::float8
-                 FROM copies WHERE id = ANY($1)",
-            )
-            .bind(peers)
-            .fetch_all(&mut *tx)
-            .await?;
-            left = rows.into_iter().map(|(id, s)| (id, seconds(s))).collect();
-        }
+        // The living ones first. Those that are gone stay for an hour (`tidy`), so a server that
+        // breaks again and again leaves many.
+        let copies: Vec<(Uuid, f64)> = sqlx::query_as(
+            "SELECT id, extract(epoch FROM valid_until - clock_timestamp())::float8
+             FROM copies ORDER BY valid_until DESC LIMIT 200",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
         let mut homes = Vec::new();
         if !passing.is_empty() {
             homes = sqlx::query_as("SELECT room, copy FROM room_homes WHERE room = ANY($1)")
@@ -282,7 +278,7 @@ impl Store {
         tx.commit().await?;
         Ok(Renewed::Rooms {
             rooms,
-            peers: left,
+            copies: copies.into_iter().map(|(id, s)| (id, seconds(s))).collect(),
             homes,
         })
     }

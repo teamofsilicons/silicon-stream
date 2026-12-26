@@ -993,21 +993,32 @@ pub async fn pause(way: Way) {
     let mut slow = slow.read();
     slow.until_quiet().await;
     let before = slow.bytes;
-    let _ = (near.all_so_far(), far.all_so_far(), own_near.all_so_far());
+    let _ = own_near.all_so_far();
+    // These two read all the time, so theirs came long ago. Whoever is at copy 2 may also know
+    // by now that copy 1 is gone: that is looked at below.
+    for (who, person) in [("the paused copy", &mut near), ("the other copy", &mut far)] {
+        let frames = person.frames_so_far();
+        let late = frames.iter().filter(|s| s.at > new.joined).count();
+        assert_eq!(
+            late, 0,
+            "old frames through {who} after the new home started"
+        );
+    }
     tokio::time::sleep(Duration::from_secs(10).saturating_sub(paused.elapsed())).await;
     assert!(new.is_here(), "the new home did not last");
 
     world.unpause(1).await;
     let awake = Instant::now();
     slow.until_quiet().await;
-    for (who, person) in [
-        ("at the copy that woke up", &mut near),
-        ("at the other copy", &mut far),
+    // Copy 2 does not wait for copy 1 to wake up: it tells its people when copy 1's time is over.
+    for (who, person, since, then) in [
+        ("at the copy that woke up", &mut near, "it woke up", awake),
+        ("at the other copy", &mut far, "the pause began", paused),
     ] {
         let (at, why) = person.end(Duration::from_secs(15)).await;
         measured(
-            &format!("somebody {who} was told ({why}) after"),
-            at.saturating_duration_since(awake),
+            &format!("somebody {who} was told ({why}), after {since}"),
+            at.saturating_duration_since(then),
         );
         let frames = person
             .all_so_far()

@@ -2,7 +2,7 @@
 # Tests the finished image: one copy of it, or two against each other. It needs Docker and nothing else.
 #
 #   two-copies.sh              two copies, every part
-#   two-copies.sh --copies 1   one copy, as Stream runs now: every part that needs no second one
+#   two-copies.sh --copies 1   one copy: every part that needs no second one
 #   two-copies.sh --list       the parts, and what each one checks
 #   two-copies.sh ws stop      only these parts
 #   two-copies.sh --quic off   with STREAM_QUIC=off: every part that needs no QUIC

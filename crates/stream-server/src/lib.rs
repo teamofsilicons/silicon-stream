@@ -17,15 +17,16 @@
 //! connections: timeouts and cap), `server` (start and shutdown).
 //!
 //! Several copies: `db` (Postgres, migrations), `store` (the shared tables), `cluster` (which
-//! copy runs which room), `lease` and
-//! `socket` (until when a room is this copy's own), `place` (rooms as
-//! the API works with them), `proof` (copies know each other), `pass_http` / `pass_ws` /
+//! copy runs which room), `lease` and `socket` (until when a room is this copy's own),
+//! `conn_ids` (whose QUIC connection a packet belongs to), `place` (rooms as the API works
+//! with them), `proof` (copies know each other), `pass_http` / `pass_ws` /
 //! `pass_quic` (what another copy has to do), `move_data` (the old state file).
 
 mod accounts;
 pub mod cli;
 mod cluster;
 pub mod config;
+mod conn_ids;
 mod contacts;
 pub mod db;
 mod http;

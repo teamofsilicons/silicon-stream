@@ -8,8 +8,7 @@ name: pod
 on:
   pull_request:
   push:
-    # next/pods is where Stream for pods is built. Remove it in this file when that branch is merged.
-    branches: [main, next/pods]
+    branches: [main]
 
 permissions:
   contents: read
@@ -28,8 +27,6 @@ env:
 jobs:
   code:
     name: Rust tests and lint
-    # A push to next/pods is tested already, so its own pull request is not tested a second time.
-    if: ${{ github.head_ref != 'next/pods' || github.event.pull_request.head.repo.full_name != github.repository }}
     # ARM Linux, like the machines the pods run on.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
@@ -50,8 +47,7 @@ jobs:
         shell: bash
         env:
           # A pull request is tested when it changes something in `main`, and `main` when a push brought something.
-          # next/pods is always tested: a change of text there may have cancelled the run of the change before.
-          OLD: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.ref == 'refs/heads/main' && github.event.before || '' }}
+          OLD: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
         run: bash deploy/pods/backend-changed.sh "$OLD" HEAD | tee -a "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         if: ${{ steps.look.outputs.changed == 'yes' }}
@@ -75,7 +71,6 @@ jobs:
           # A made-up database on this machine only. Without it the tests that need Postgres skip themselves.
           STREAM_TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres
         run: |
-          if [ ! -d migrations ]; then echo "::warning::The part with Postgres is not there yet: only the older tests run."; fi
           cargo test --locked -p silicon-stream-server --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/1-server-tests.log"
 
       - name: Client tests, with the real server
@@ -109,65 +104,4 @@ jobs:
       - name: The most important lines of what failed
         if: ${{ failure() }}
         shell: bash
-        run: bash deploy/pods/annotations.sh error "$RUNNER_TEMP"/*.log
-
-  # Only while next/pods is there: everything about the finished image at every push, also what backend.yml leaves out,
-  # two copies and no QUIC. Remove this job when that branch is merged.
-  image:
-    name: Finished image, on next/pods
-    if: ${{ github.ref == 'refs/heads/next/pods' }}
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Image
-        id: image
-        shell: bash
-        run: |
-          docker build --progress=plain -t stream-server:check . 2>&1 | tee "$RUNNER_TEMP/7-image.log"
-          docker image inspect stream-server:check --format '{{.Architecture}}, {{.Size}} bytes, user {{.Config.User}}'
-          docker run --rm --read-only stream-server:check --version
-
-      # This is how Stream runs now, so it has to pass.
-      - name: One copy test
-        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
-        shell: bash
-        timeout-minutes: 20
-        run: bash deploy/pods/test.sh stream-server:check 2>&1 | tee "$RUNNER_TEMP/8-one-copy.log"
-
-      # Stream may run as two copies only when this passes. Until then a failure here does not make the run red.
-      - name: Two copies test (may fail for now, Stream runs as one copy)
-        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
-        continue-on-error: true
-        shell: bash
-        timeout-minutes: 25
-        env:
-          STREAM_IMAGE: stream-server:check
-        run: bash deploy/pods/two-copies.sh --copies 2 2>&1 | tee "$RUNNER_TEMP/two-copies.txt"
-
-      - name: One copy test without QUIC (may fail, Stream runs with QUIC)
-        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
-        continue-on-error: true
-        shell: bash
-        timeout-minutes: 15
-        env:
-          STREAM_IMAGE: stream-server:check
-        run: bash deploy/pods/two-copies.sh --copies 1 --quic off 2>&1 | tee "$RUNNER_TEMP/no-quic.txt"
-
-      # The page of a run shows these lines to everybody, without signing in. The logs hold no secret: the tests make
-      # up everything they use. GitHub shows ten lines for each step, so compile errors come first.
-      - name: The most important lines of what failed
-        if: ${{ failure() }}
-        shell: bash
-        run: bash deploy/pods/annotations.sh error "$RUNNER_TEMP"/*.log
-
-      # The same for the two tests that may fail, and what the first one measured.
-      - name: What the container tests say
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          bash deploy/pods/annotations.sh measured "$RUNNER_TEMP/8-one-copy.log"
-          bash deploy/pods/annotations.sh notice "$RUNNER_TEMP/two-copies.txt" "$RUNNER_TEMP/no-quic.txt"
+        run: bash deploy/pods/annotations.sh "$RUNNER_TEMP"/*.log

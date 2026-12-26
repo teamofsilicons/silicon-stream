@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::conn_ids::ConnectionIds;
 use crate::hub::AccountSessions;
 use crate::lease::{Gate, Lease};
 use crate::live::{LiveRoom, Unless};
@@ -99,6 +100,8 @@ pub struct Parts {
     pub sessions: Arc<AccountSessions>,
     /// For QUIC connections to other copies, if this one has QUIC.
     pub endpoint: Option<quinn::Endpoint>,
+    /// Whose QUIC connections are over: it has to know which copies are gone.
+    pub ids: Option<Arc<ConnectionIds>>,
 }
 
 /// A connection that is passed on.
@@ -392,11 +395,7 @@ impl Cluster {
             .filter(|(id, counts)| written.get(id) != Some(counts))
             .map(|(id, counts)| (*id, counts.0, counts.1))
             .collect();
-        let peers: Vec<Uuid> = {
-            let mut peers = lock(&self.peers);
-            peers.retain(|_, lease| Arc::strong_count(lease) > 1);
-            peers.keys().copied().collect()
-        };
+        lock(&self.peers).retain(|_, lease| Arc::strong_count(lease) > 1);
         // After a lapse (this program may have been paused): are the rooms whose connections it
         // passes on still where they were?
         let passing: Vec<Uuid> = if self.parts.lease.valid() {
@@ -408,12 +407,12 @@ impl Cluster {
         let answer = self
             .parts
             .store
-            .renew(self.id(), self.parts.lease_time, &counts, &peers, &passing)
+            .renew(self.id(), self.parts.lease_time, &counts, &passing)
             .await?;
         match answer {
             Renewed::Rooms {
                 rooms: mine,
-                peers,
+                copies,
                 homes,
             } => {
                 let mine: HashSet<Uuid> = mine.into_iter().collect();
@@ -444,8 +443,11 @@ impl Cluster {
                 self.parts
                     .lease
                     .extend(own_until(before, self.parts.lease_time));
+                if let Some(ids) = &self.parts.ids {
+                    ids.heard(&copies, before + self.parts.lease_time);
+                }
                 let leases = lock(&self.peers);
-                for (id, left) in peers {
+                for (id, left) in copies {
                     if let Some(lease) = leases.get(&id)
                         && !left.is_zero()
                     {

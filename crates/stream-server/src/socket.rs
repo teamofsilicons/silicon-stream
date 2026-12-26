@@ -16,11 +16,10 @@ use std::time::{Duration, Instant};
 
 use quinn::udp::{RecvMeta, Transmit};
 use quinn::{AsyncUdpSocket, Runtime, TokioRuntime, UdpPoller};
-use quinn_proto::HashedConnectionIdGenerator;
 use tokio_util::sync::CancellationToken;
 
+use crate::conn_ids::ConnectionIds;
 use crate::lease::Lease;
-use crate::proof::QuicKeys;
 
 /// How often [`Wakefulness::watch`] notes that the program runs.
 const TICK: Duration = Duration::from_millis(250);
@@ -139,25 +138,21 @@ impl AsyncUdpSocket for Guarded {
     }
 }
 
-/// A QUIC endpoint on `addr`, whose packets go by `awake`. With `keys` it recognizes the
-/// connections of an earlier copy at the same address and ends them.
+/// A QUIC endpoint on `addr`, whose packets go by `awake`. With `ids` it recognizes the
+/// connections of copies that are gone and ends them.
 pub fn endpoint(
     server: quinn::ServerConfig,
     addr: SocketAddr,
     awake: Arc<Wakefulness>,
-    keys: Option<QuicKeys>,
+    ids: Option<Arc<ConnectionIds>>,
 ) -> io::Result<quinn::Endpoint> {
     let runtime = Arc::new(TokioRuntime);
     let socket = runtime.wrap_udp_socket(std::net::UdpSocket::bind(addr)?)?;
     let guarded = Arc::new(Guarded { socket, awake });
-    let config = match keys {
-        Some(QuicKeys { ids, reset }) => {
-            let mut config = quinn::EndpointConfig::new(Arc::new(reset));
-            config.cid_generator(move || Box::new(HashedConnectionIdGenerator::from_key(ids)));
-            config
-        }
-        None => quinn::EndpointConfig::default(),
-    };
+    let config = ids.map_or_else(
+        quinn::EndpointConfig::default,
+        ConnectionIds::endpoint_config,
+    );
     quinn::Endpoint::new_with_abstract_socket(config, Some(server), guarded, runtime)
 }
 

@@ -2,21 +2,21 @@
 
 Last updated: 2026-12-26
 
-A **pod** is one running copy of the server in its own small box. **For now Stream runs as one copy.** At an update the old copy stops, then the new
-one starts. After a crash a new one starts too. Live connections end for about half a minute then, and clients come back by themselves. No room is lost.
-
-The server is built to run as several copies at once, but that is not switched on yet: see [Two copies](#two-copies).
+A **pod** is one running copy of the server in its own small box. **Stream runs as one to six copies**, depending on how much there is to do. At an
+update the new copy starts next to the old one, which then gives its rooms away. After a crash another copy takes over. Clients come back by
+themselves, and no room is lost.
 
 | File | What it is |
 |---|---|
 | `Dockerfile` (top folder) | Builds the image: one program for ARM Linux, about nothing else |
 | `deploy/pod.yaml` | What Stream needs from the infrastructure |
 | `.env.example` | Every setting |
-| `test.sh` | Runs all backend tests against a finished image. This has to pass before anything goes live |
-| `two-copies.sh` | Does the work for `test.sh`, and also tests two copies |
+| `test.sh` | Runs all backend tests against a finished image: one copy, two copies, and one copy without QUIC. This has to pass before anything goes live |
+| `two-copies.sh` | Does the work for `test.sh`, and can also run only some parts |
 | `two_copies.rs`, `two_copies/`, `test.Dockerfile` | The test's own program, its list of parts and its image |
 | `check-settings.py` | Checks that `.env.example` has every setting |
 | `backend-changed.sh` | Tells GitHub whether a change needs the Rust tests at all |
+| `annotations.sh` | Shows on GitHub's page what failed |
 
 ## How it works
 
@@ -41,20 +41,18 @@ within a minute when they change.
 QUIC costs a second load balancer, so it has a switch. With `STREAM_QUIC=off` the server opens no UDP port and needs no certificate and no name for
 QUIC. The website works as before, over WebSocket. `silicon-stream listen` and `silicon-stream send` speak only QUIC, so they don't work then.
 
-## Two copies
+## Several copies
 
-What is missing before Stream may run as two copies:
-
-1. `bash deploy/pods/two-copies.sh` passes, every part of it. It checks that everybody gets every frame whichever copy they are on, and that a room never
-   has two homes, also when a copy stops, breaks or sleeps.
-2. In `deploy/pod.yaml`: remove `update: stop_first`, set `max` in `scale` to more than 1, and `stop_seconds` to 660: up to 600 seconds
-   for running streams, up to 20 for the last rooms, and about 12 to end.
-3. Decide about QUIC resets. A copy answers packets of a connection it doesn't know with "this connection is over", so that people notice a crash at
-   once. With two copies, somebody who can read a person's packets on the way could send them to the wrong copy and end that person's connection this
-   way (RFC 9000, section 21.11). They can't read or change anything.
-
-A stopping copy waits for running streams only while another copy is there that can take the room. A copy that is alone stops at once: waiting would
-only make everybody's break longer.
+- **A room with people in it lives on one copy.** That copy proves to Postgres every two seconds that it is still there. When it can't, it sends nothing
+  more, and another copy may take the room after eight seconds. So a room never has two homes.
+- **A stopping copy gives its quiet rooms away at once**, one after the other. Rooms with a running stream stay until the stream ends, at most
+  `STREAM_DRAIN_SECONDS` (600). `stop_seconds` is 660: up to 20 seconds more for the last rooms, and about 12 to end.
+- **A copy that is alone stops at once.** Nobody could take its rooms, so waiting would only make everybody's break longer.
+- **The load balancer for QUIC must fit this.** After a copy begins to stop, packets of open connections have to reach it for 660 seconds more
+  (AWS calls this the deregistration delay; its default is 300).
+- **Packets that reach the wrong copy get no answer** while the right one is alive. An answer would end the connection, and somebody who can read a
+  person's packets could use that against them. The price: when a person's address changes and the load balancer picks another copy, a QUIC
+  connection ends after 30 silent seconds, not at once.
 
 ## What GitHub does
 
@@ -68,14 +66,14 @@ You need Docker and nothing else:
 
 ```sh
 docker build -t stream-server .
-bash deploy/pods/test.sh stream-server     # one copy, as it runs now
+bash deploy/pods/test.sh stream-server     # everything
 ```
 
 `two-copies.sh` can do more:
 
 ```sh
-bash deploy/pods/two-copies.sh --copies 1  # the same as test.sh, and it builds the image
-bash deploy/pods/two-copies.sh             # two copies
+bash deploy/pods/two-copies.sh             # two copies, and it builds the image
+bash deploy/pods/two-copies.sh --copies 1  # one copy
 bash deploy/pods/two-copies.sh --list      # the names of the parts
 bash deploy/pods/two-copies.sh ws stop     # only these parts
 bash deploy/pods/two-copies.sh --copies 1 --quic both  # with QUIC and with QUIC switched off
@@ -128,10 +126,8 @@ For the last run, stop the old server first. A room that somebody changes there 
 
 - **Frames sent while a room changes its copy are lost.** That happens when a copy stops or breaks. Stream never stores frames, so nobody can get
   them later.
-- **After a crash, rooms are away for at least eight seconds**, also when the new copy is there sooner: only then may it take them. With QUIC,
-  people notice the broken connection when the new copy answers them, or by themselves after 30 seconds.
-- **With two copies, stopping can take ten minutes.** A copy that stops gives away its quiet rooms at once. Rooms with a running stream stay until
-  the stream ends, at most `STREAM_DRAIN_SECONDS` (600).
+- **After a crash, rooms are away for about eight seconds**, also when another copy is already there: only then may it take them. With QUIC,
+  people notice the broken connection when another copy answers them, or by themselves after 30 seconds.
 - **When Postgres is away, live rooms stand still.** A copy that can't prove that a room is its own sends nothing. This way a room never has two homes.
 - **Clients have to come back by themselves.** The website and `silicon-stream listen` do. The Rust package tells your program that the
   connection is gone, and your program joins again.

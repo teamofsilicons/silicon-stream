@@ -295,6 +295,15 @@ impl Person {
         all
     }
 
+    /// Takes the frames seen until now. The rest stays for later, above all the end of the
+    /// session.
+    pub fn frames_so_far(&mut self) -> Vec<Seen> {
+        let is_frame = |seen: &Seen| matches!(seen.what, What::Frame { .. });
+        let (frames, rest) = self.all_so_far().into_iter().partition(is_frame);
+        self.later = VecDeque::from(rest);
+        frames
+    }
+
     /// Whether the session is still there.
     pub fn is_here(&mut self) -> bool {
         while let Ok(seen) = self.seen.try_recv() {

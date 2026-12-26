@@ -45,22 +45,17 @@ optional:
   - RUST_LOG
 calls: [accounts, organizations, contacts, ting]
 size: { cpu: 100m, memory: 128Mi, memory_limit: 512Mi }
-# One copy, never two, also not during an update: the old copy stops, then the new one starts. Live connections end
-# for that long, and clients come back by themselves. Rooms are in Postgres, so none is lost. Two copies at once need
-# the two copies test to pass first (deploy/pods/README.md). Until then max stays 1, so that no second copy ever
-# starts by itself.
-update: stop_first
-scale: { min: 1, max: 1 }
+# Any copy takes anybody. At an update the new copy starts next to the old one, which then gives its rooms away.
+scale: { min: 1, max: 6, cpu_percent: 70 }
 max_request_mb: 2
 max_request_seconds: 30
 # WebSocket and QUIC.
 live_connections: true
 # Copies pass live connections on to each other, so they have to reach each other on these ports.
 peers: { tcp: [8080], udp: [8781] }
-# A copy that is alone waits for no stream when it stops: nobody else could take the room, and everybody would only be
-# away for longer. With two copies this becomes 660: STREAM_DRAIN_SECONDS (600), up to 20 for the last rooms, and about
-# 12 to end.
-stop_seconds: 30
+# A stopping copy lets running streams end first: STREAM_DRAIN_SECONDS (600), up to 20 more for the last rooms, and
+# about 12 to end. Packets for QUIC have to reach it for that long too. Without a running stream it ends within seconds.
+stop_seconds: 660
 jobs: []
 # One file with the settings of all rooms. `/server move-data --from <file>` copies it into Postgres.
 data_today: files
