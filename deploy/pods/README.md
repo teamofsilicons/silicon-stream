@@ -47,6 +47,9 @@ What is missing before Stream may run as two copies:
 1. `bash deploy/pods/two-copies.sh` passes, every part of it. It checks that everybody gets every frame whichever copy they are on, and that a room never
    has two homes, also when a copy stops, breaks or sleeps.
 2. In `deploy/pod.yaml`: remove `update: stop_first`, set `max` in `scale` to more than 1, and `stop_seconds` to 630.
+3. Decide about QUIC resets. A copy answers packets of a connection it doesn't know with "this connection is over", so that people notice a crash at
+   once. With two copies, somebody who can read a person's packets on the way could send them to the wrong copy and end that person's connection this
+   way (RFC 9000, section 21.11). They can't read or change anything.
 
 A stopping copy waits for running streams only while another copy is there that can take the room. A copy that is alone stops at once: waiting would
 only make everybody's break longer.
@@ -104,7 +107,7 @@ For the last run, stop the old server first. A room that somebody changes there 
 - **Frames sent while a room changes its copy are lost.** That happens when a copy stops or breaks. Stream never stores frames, so nobody can get
   them later.
 - **After a crash, rooms are away for at least eight seconds**, also when the new copy is there sooner: only then may it take them. With QUIC,
-  people may notice the broken connection only after 30 seconds.
+  people notice the broken connection when the new copy answers them, or by themselves after 30 seconds.
 - **With two copies, stopping can take ten minutes.** A copy that stops gives away its quiet rooms at once. Rooms with a running stream stay until
   the stream ends, at most `STREAM_DRAIN_SECONDS` (600).
 - **When Postgres is away, live rooms stand still.** A copy that can't prove that a room is its own sends nothing. This way a room never has two homes.
