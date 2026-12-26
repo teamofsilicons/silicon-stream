@@ -15,9 +15,11 @@ use uuid::Uuid;
 use crate::accounts::Accounts;
 use crate::cluster::{Cluster, Parts};
 use crate::config::Config;
+use crate::conn_ids::ConnectionIds;
 use crate::db::{self, DatabaseUrl};
 use crate::hub::{AccountSessions, Hub};
 use crate::lease::Lease;
+use crate::proof::CopySecret;
 use crate::rooms::Registry;
 use crate::socket::Wakefulness;
 use crate::store::{Peer, PeerQuic, Store};
@@ -51,11 +53,15 @@ struct Quic {
 
 impl Quic {
     /// Loads the certificate and binds the UDP port.
-    fn start(config: &Config, awake: Arc<Wakefulness>) -> anyhow::Result<Self> {
+    fn start(
+        config: &Config,
+        awake: Arc<Wakefulness>,
+        ids: Option<Arc<ConnectionIds>>,
+    ) -> anyhow::Result<Self> {
         let identity = tls::load_identity(config)?;
         let dev_cert_pem = identity.dev_pem.clone();
         let certs = Arc::new(tls::CertStore::new(config, identity)?);
-        let endpoint = quic::endpoint(config, certs.clone(), awake)?;
+        let endpoint = quic::endpoint(config, certs.clone(), awake, ids)?;
         Ok(Self {
             addr: endpoint.local_addr().context("reading the QUIC address")?,
             endpoint,
@@ -91,8 +97,11 @@ pub async fn start(config: Config) -> anyhow::Result<RunningServer> {
         None => Lease::forever(),
     });
     let awake = Arc::new(Wakefulness::new(lease.clone()));
+    let id = Uuid::new_v4();
+    let keys = config.copy_secret.as_ref().and_then(CopySecret::quic_keys);
+    let ids = keys.map(|keys| Arc::new(ConnectionIds::new(keys, id)));
     let quic = match config.quic {
-        true => Some(Quic::start(&config, awake.clone())?),
+        true => Some(Quic::start(&config, awake.clone(), ids.clone())?),
         false => None,
     };
     let listener = tokio::net::TcpListener::bind(config.http_addr)
@@ -118,7 +127,7 @@ pub async fn start(config: Config) -> anyhow::Result<RunningServer> {
         Some(url) => {
             let ip = own_ip(&config, url)?;
             let me = Peer {
-                id: Uuid::new_v4(),
+                id,
                 http: SocketAddr::new(ip, http_addr.port()),
                 quic: quic.as_ref().map(|quic| PeerQuic {
                     addr: SocketAddr::new(ip, quic.addr.port()),
@@ -132,6 +141,7 @@ pub async fn start(config: Config) -> anyhow::Result<RunningServer> {
                 me,
                 lease,
                 quic.as_ref().map(|quic| quic.endpoint.clone()),
+                ids,
             )
             .await?;
             (cluster.rooms(), cluster.sessions(), Some(Arc::new(cluster)))
@@ -184,6 +194,7 @@ async fn join(
     me: Peer,
     lease: Arc<Lease>,
     endpoint: Option<quinn::Endpoint>,
+    ids: Option<Arc<ConnectionIds>>,
 ) -> anyhow::Result<Cluster> {
     let secret = config
         .copy_secret
@@ -211,6 +222,7 @@ async fn join(
         lease,
         sessions: Arc::new(sessions),
         endpoint,
+        ids,
     })
     .await
 }

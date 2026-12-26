@@ -94,8 +94,8 @@ receive (unless it joined with `receive: false`). A session never receives its o
 
 ### 2.3 Several copies
 
-One copy of the server is enough. Several can run side by side with the same Postgres, and it
-does not matter which one a person reaches.
+Several copies of the server can run side by side with the same Postgres, and it does not matter
+which one a person reaches. One copy alone is enough too.
 
 - **A room with people in it lives on one copy, its home** (table `room_homes`). Members, tracks
   and queues are only there. The first person who may join and does makes the copy they reached
@@ -121,9 +121,14 @@ does not matter which one a person reaches.
 - **When a copy dies**, its rooms can start on another one after `STREAM_OWNERSHIP_SECONDS`.
   Who joins such a room meanwhile waits for it, 9 seconds at most, and then hears
   `server_shutdown` and tries again.
-  WebSockets end with it. QUIC has no such sign, so the next copy at the same address answers old
-  connections with a stateless reset: the keys for that come from `STREAM_COPY_SECRET`, each with
-  a label of its own.
+  WebSockets end with it. QUIC has no such sign, so another copy that gets packets of an old
+  connection answers with a stateless reset: "this connection is over".
+- **Only for a copy that is gone.** Otherwise somebody who can read a person's packets could send
+  one to the wrong copy, and the answer would end a connection that is alive (RFC 9000, section
+  21.11). So every copy marks its connection ids in a way of its own, and the others know the mark.
+  A copy answers only when Postgres said within the last `STREAM_OWNERSHIP_SECONDS` that the copy
+  with this mark is gone, and stays silent about everything else. All marks and keys come from
+  `STREAM_COPY_SECRET`, each with a label of its own.
 - **When a copy stops** and another one is there, it gives its rooms away one after the other,
   those with an open track when that closes or after `STREAM_DRAIN_SECONDS`. When there is no
   other copy it does not wait: everybody is told to connect again at once, and it ends within

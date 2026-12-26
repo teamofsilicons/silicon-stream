@@ -50,10 +50,19 @@ impl FromStr for CopySecret {
 
 /// What a QUIC endpoint needs to recognize connections of a copy that died.
 pub struct QuicKeys {
-    /// Marks the connection ids this server gives out.
-    pub ids: u64,
-    /// Makes the token that ends a connection the server no longer knows.
+    /// Makes the marks of connection ids.
+    ids: hmac::Key,
+    /// Makes the token that ends a connection nobody runs any more.
     pub reset: hmac::Key,
+}
+
+impl QuicKeys {
+    /// What marks the connection ids of this copy.
+    pub fn mark(&self, copy: Uuid) -> u64 {
+        let tag = hmac::sign(&self.ids, copy.as_bytes());
+        let first = tag.as_ref().iter().take(8);
+        first.fold(0, |mark, byte| (mark << 8) | u64::from(*byte))
+    }
 }
 
 impl CopySecret {
@@ -70,15 +79,17 @@ impl CopySecret {
         self.keys.first().map(|key| hmac::sign(key, message))
     }
 
-    /// The keys of the QUIC endpoint. They stay the same after a restart, so a new copy at the
-    /// same address can tell people of a copy that died that their connection is over. They are
+    /// The keys of the QUIC endpoint. Every copy has the same ones, also after a restart, so
+    /// another copy can tell people of a copy that died that their connection is over. They are
     /// made from the first value; `None` never happens after [`Self::check`].
     pub fn quic_keys(&self) -> Option<QuicKeys> {
-        let ids = self.sign(b"silicon-stream quic connection ids")?;
-        let reset = self.sign(b"silicon-stream quic stateless reset")?;
+        let key = |label: &[u8]| {
+            let made = self.sign(label)?;
+            Some(hmac::Key::new(hmac::HMAC_SHA256, made.as_ref()))
+        };
         Some(QuicKeys {
-            ids: u64::from_le_bytes(ids.as_ref().get(..8)?.try_into().ok()?),
-            reset: hmac::Key::new(hmac::HMAC_SHA256, reset.as_ref()),
+            ids: key(b"silicon-stream quic connection ids")?,
+            reset: key(b"silicon-stream quic stateless reset")?,
         })
     }
 
