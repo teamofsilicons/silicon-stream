@@ -1456,12 +1456,16 @@
               },
               "alpn": {
                 "type": "string"
+              },
+              "enabled": {
+                "type": "boolean"
               }
             },
             "required": [
               "host",
               "port",
-              "alpn"
+              "alpn",
+              "enabled"
             ]
           },
           "limits": {

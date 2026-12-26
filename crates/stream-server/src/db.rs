@@ -8,9 +8,9 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::Context;
-use sqlx::PgPool;
 use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{Connection, PgPool};
 
 /// How long a request waits for a free connection (and a connection for Postgres to answer)
 /// before it is told to try again.
@@ -56,6 +56,17 @@ pub async fn connect(url: &DatabaseUrl, max: u32) -> anyhow::Result<PgPool> {
     PgPoolOptions::new()
         .max_connections(max.max(1))
         .acquire_timeout(ACQUIRE_TIMEOUT)
+        .after_release(|connection, _| {
+            // A question that was given up leaves the connection in use until its answer came.
+            // Without this limit, a connection that broke without a word would keep its place
+            // in the pool for many minutes.
+            Box::pin(async move {
+                tokio::time::timeout(ACQUIRE_TIMEOUT, connection.ping())
+                    .await
+                    .unwrap_or(Err(sqlx::Error::PoolTimedOut))
+                    .map(|()| true)
+            })
+        })
         .connect_with(url.options()?)
         .await
         .context("connecting to Postgres (DATABASE_URL)")
@@ -99,6 +110,20 @@ pub async fn migrated(pool: &PgPool) -> anyhow::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_address_says_how_to_check_the_certificate() {
+        let url = "postgres://stream:x@db.example/stream?sslmode=verify-full&sslrootcert=/certificates/rds.pem";
+        let options = DatabaseUrl::new(url).options().unwrap();
+        assert!(matches!(
+            options.get_ssl_mode(),
+            sqlx::postgres::PgSslMode::VerifyFull
+        ));
+        let read = sqlx::ConnectOptions::to_url_lossy(&options).to_string();
+        let read = read.replace("%2F", "/");
+        assert!(read.contains("sslrootcert=/certificates/rds.pem"), "{read}");
+        assert_eq!(options.get_application_name(), Some("silicon-stream"));
+    }
 
     #[test]
     fn the_address_never_shows() {

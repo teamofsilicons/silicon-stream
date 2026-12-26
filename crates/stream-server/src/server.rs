@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use quinn::VarInt;
-use silicon_stream_proto::{ALPN_STR, Meta, QUIC_CLOSE_NORMAL, QuicInfo, WS_PATH};
+use silicon_stream_proto::{ALPN_STR, Meta, QUIC_CLOSE_NORMAL, QUIC_OFF_HOST, QuicInfo, WS_PATH};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -29,28 +29,66 @@ const DRAIN: Duration = Duration::from_secs(5);
 pub struct RunningServer {
     hub: Arc<Hub>,
     http_addr: SocketAddr,
-    quic_addr: SocketAddr,
-    dev_cert_pem: Option<String>,
-    endpoint: quinn::Endpoint,
+    quic: Option<Quic>,
     http: JoinHandle<()>,
     /// Ends the renewal of this copy's rooms, the very last thing.
     keeping: CancellationToken,
+}
+
+/// The QUIC side of the server (`STREAM_QUIC=on`).
+struct Quic {
+    endpoint: quinn::Endpoint,
+    addr: SocketAddr,
+    certs: Arc<tls::CertStore>,
+    dev_cert_pem: Option<String>,
+}
+
+impl Quic {
+    /// Loads the certificate and binds the UDP port.
+    fn start(config: &Config, awake: Arc<Wakefulness>) -> anyhow::Result<Self> {
+        let identity = tls::load_identity(config)?;
+        let dev_cert_pem = identity.dev_pem.clone();
+        let certs = Arc::new(tls::CertStore::new(config, identity)?);
+        let endpoint = quic::endpoint(config, certs.clone(), awake)?;
+        Ok(Self {
+            addr: endpoint.local_addr().context("reading the QUIC address")?,
+            endpoint,
+            certs,
+            dev_cert_pem,
+        })
+    }
+}
+
+/// What `GET /v1/meta` says about QUIC.
+fn quic_info(config: &Config, quic: Option<&Quic>) -> QuicInfo {
+    let (host, port) = match quic {
+        Some(quic) => (
+            config.public_quic_host.clone(),
+            config.public_quic_port.unwrap_or(quic.addr.port()),
+        ),
+        None => (QUIC_OFF_HOST.to_owned(), 443),
+    };
+    QuicInfo {
+        host,
+        port,
+        alpn: ALPN_STR.to_owned(),
+        enabled: quic.is_some(),
+    }
 }
 
 /// Validates the configuration, binds HTTP and QUIC, joins the other copies (Postgres) and
 /// starts serving. Silicon Accounts is not contacted until the first token arrives.
 pub async fn start(config: Config) -> anyhow::Result<RunningServer> {
     config.validate()?;
-    let identity = tls::load_identity(&config)?;
-    let dev_cert_pem = identity.dev_pem.clone();
-    let certs = Arc::new(tls::CertStore::new(&config, identity)?);
     let lease = Arc::new(match &config.database_url {
         Some(_) => Lease::over(),
         None => Lease::forever(),
     });
     let awake = Arc::new(Wakefulness::new(lease.clone()));
-    let endpoint = quic::endpoint(&config, certs.clone(), awake.clone())?;
-    let quic_addr = endpoint.local_addr().context("reading the QUIC address")?;
+    let quic = match config.quic {
+        true => Some(Quic::start(&config, awake.clone())?),
+        false => None,
+    };
     let listener = tokio::net::TcpListener::bind(config.http_addr)
         .await
         .with_context(|| format!("binding HTTP to {} (STREAM_HTTP_ADDR)", config.http_addr))?;
@@ -58,11 +96,7 @@ pub async fn start(config: Config) -> anyhow::Result<RunningServer> {
     let meta = Meta {
         app_id: config.accounts_app_id.clone(),
         version: VERSION.to_owned(),
-        quic: QuicInfo {
-            host: config.public_quic_host.clone(),
-            port: config.public_quic_port.unwrap_or(quic_addr.port()),
-            alpn: ALPN_STR.to_owned(),
-        },
+        quic: quic_info(&config, quic.as_ref()),
         ws_path: WS_PATH.to_owned(),
         accounts_url: config.accounts().to_owned(),
         limits: config.limits(),
@@ -80,13 +114,20 @@ pub async fn start(config: Config) -> anyhow::Result<RunningServer> {
             let me = Peer {
                 id: Uuid::new_v4(),
                 http: SocketAddr::new(ip, http_addr.port()),
-                quic: Some(PeerQuic {
-                    addr: SocketAddr::new(ip, quic_addr.port()),
-                    certificate: certs.fingerprint(),
+                quic: quic.as_ref().map(|quic| PeerQuic {
+                    addr: SocketAddr::new(ip, quic.addr.port()),
+                    certificate: quic.certs.fingerprint(),
                 }),
                 left: Duration::ZERO,
             };
-            let cluster = join(&config, url, me, lease, Some(endpoint.clone())).await?;
+            let cluster = join(
+                &config,
+                url,
+                me,
+                lease,
+                quic.as_ref().map(|quic| quic.endpoint.clone()),
+            )
+            .await?;
             (cluster.rooms(), cluster.sessions(), Some(Arc::new(cluster)))
         }
         None => {
@@ -105,14 +146,17 @@ pub async fn start(config: Config) -> anyhow::Result<RunningServer> {
         tokio::spawn(hub.sessions.clone().share(keeping.clone()));
         tokio::spawn(awake.watch(keeping.clone()));
     }
-    tokio::spawn(certs.watch(tls::RELOAD_CHECK, hub.shutdown.clone()));
     tokio::spawn(hub.clone().sweep_http());
-    tokio::spawn(quic::serve(hub.clone(), endpoint.clone()));
+    if let Some(quic) = &quic {
+        let certs = quic.certs.clone();
+        tokio::spawn(certs.watch(tls::RELOAD_CHECK, hub.shutdown.clone()));
+        tokio::spawn(quic::serve(hub.clone(), quic.endpoint.clone()));
+    }
     let app = http::router(hub.clone());
     let http = tokio::spawn(listener::serve(hub.clone(), listener, app));
     tracing::info!(
         http = %http_addr,
-        quic = %quic_addr,
+        quic = quic.as_ref().map(|quic| quic.addr.to_string()),
         version = VERSION,
         accounts = %hub.meta.accounts_url,
         copy = hub.cluster.as_ref().map(|c| c.id().to_string()),
@@ -121,9 +165,7 @@ pub async fn start(config: Config) -> anyhow::Result<RunningServer> {
     Ok(RunningServer {
         hub,
         http_addr,
-        quic_addr,
-        dev_cert_pem,
-        endpoint,
+        quic,
         http,
         keeping,
     })
@@ -193,18 +235,22 @@ impl RunningServer {
         self.http_addr
     }
 
-    /// The bound QUIC address (useful with port 0).
-    pub fn quic_addr(&self) -> SocketAddr {
-        self.quic_addr
+    /// The bound QUIC address (useful with port 0). `None` without QUIC.
+    pub fn quic_addr(&self) -> Option<SocketAddr> {
+        self.quic.as_ref().map(|quic| quic.addr)
     }
 
     /// The development certificate (PEM), when the server generated one.
     pub fn dev_cert_pem(&self) -> Option<&str> {
-        self.dev_cert_pem.as_deref()
+        self.quic.as_ref()?.dev_cert_pem.as_deref()
     }
 
-    /// With other copies: first gives its rooms away, those with an open track when that ends
-    /// or after `STREAM_DRAIN_SECONDS`. Then stops accepting, stops taking room changes, closes
+    /// Alone, all of it takes at most 19 s, also when Postgres does not answer and nobody reads
+    /// what they are sent: telling the others 2, asking for others 5, sessions 5, leaving 2,
+    /// QUIC 2, HTTP 2 and the runtime 1 (`main`). Mostly it is well under a second.
+    ///
+    /// While there is another copy: first gives its rooms away, those with an open track when
+    /// that ends or after `STREAM_DRAIN_SECONDS`. Then stops accepting, stops taking room changes, closes
     /// every session that is left (they get `error` `server_shutdown`, then a close) and stops
     /// the listeners.
     pub async fn shutdown(self) {
@@ -227,14 +273,18 @@ impl RunningServer {
             tracing::warn!("some sessions did not finish in time");
         }
         self.keeping.cancel();
+        // Before the rooms are free for another copy: this drops what still waits in QUIC.
+        if let Some(quic) = &self.quic {
+            let code = VarInt::from_u32(QUIC_CLOSE_NORMAL);
+            quic.endpoint.close(code, SERVER_SHUTDOWN.as_bytes());
+        }
         if let Some(cluster) = &self.hub.cluster {
             cluster.leave().await;
         }
-        self.endpoint.close(
-            VarInt::from_u32(QUIC_CLOSE_NORMAL),
-            SERVER_SHUTDOWN.as_bytes(),
-        );
-        let _ = tokio::time::timeout(Duration::from_secs(2), self.endpoint.wait_idle()).await;
+        if let Some(quic) = &self.quic {
+            let idle = quic.endpoint.wait_idle();
+            let _ = tokio::time::timeout(Duration::from_secs(2), idle).await;
+        }
         let _ = tokio::time::timeout(Duration::from_secs(2), self.http).await;
         tracing::info!("stopped");
     }

@@ -30,7 +30,7 @@ schemas={
  'RoomInput':obj(write_room,[]),'Member':obj({**acct,'session':uuid,'can_send':boolean,'receive':boolean,'via':via}),
  'Track':obj(dict(id=number,name=string,mode=mode,content_type=opt(string),session=uuid,sender=ref('Account'),via=via)),
  'Room':obj(dict(id=uuid,name=string,owner=ref('Account'),organization=opt(ref('OrganizationRoom')),join=ref('Rule'),send=ref('Rule'),created_at=timestamp,updated_at=timestamp,live={'oneOf':[obj(dict(members=number,tracks=number)),obj(dict(members=arr(ref('Member')),tracks=arr(ref('Track'))))]}),['id','name','owner','join','send','created_at','updated_at','live']),
- 'Meta':obj(dict(app_id=string,version=string,accounts_url=string,ws_path=string,quic=obj(dict(host=string,port=number,alpn=string)),limits=obj({k:number for k in ('max_frame_bytes','max_tracks_per_session','max_members','max_rooms_per_owner')}))),
+ 'Meta':obj(dict(app_id=string,version=string,accounts_url=string,ws_path=string,quic=obj(dict(host=string,port=number,alpn=string,enabled=boolean)),limits=obj({k:number for k in ('max_frame_bytes','max_tracks_per_session','max_members','max_rooms_per_owner')}))),
  'Person':obj({**acct,'name':string,'account_name':string,'pfp_url':opt(string),'photo_id':opt(uuid),'trust':integer(0,255)}),
  'ContactInput':obj({'id':string,**contact},['id','name','trust']),
  'Contact':obj({'uuid':key,**contact,'account':obj(profile,['uuid','id','kind']),'blocked':boolean},['uuid','name','trust','account']),

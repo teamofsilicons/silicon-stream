@@ -2,6 +2,7 @@
 //! without a command), prepares its tables (`migrate`) or fills them (`move-data`).
 
 use std::process::ExitCode;
+use std::time::Duration;
 
 use silicon_stream_server::cli::Command;
 use silicon_stream_server::{Config, db, move_data};
@@ -20,7 +21,12 @@ fn main() -> ExitCode {
         .enable_all()
         .build();
     match runtime {
-        Ok(runtime) => runtime.block_on(execute(command)),
+        Ok(runtime) => {
+            let code = runtime.block_on(execute(command));
+            // Not longer than that for a name that is still being looked up.
+            runtime.shutdown_timeout(Duration::from_secs(1));
+            code
+        }
         Err(e) => {
             eprintln!("stream-server: cannot start the async runtime: {e}");
             ExitCode::FAILURE

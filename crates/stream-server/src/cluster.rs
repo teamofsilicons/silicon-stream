@@ -33,6 +33,10 @@ const SETTLE: Duration = Duration::from_secs(1);
 const GOODBYE: Duration = Duration::from_secs(2);
 /// How often a stopping copy looks which of its rooms it can give away.
 const DRAIN_CHECK: Duration = Duration::from_millis(250);
+/// How often a stopping copy asks whether there is still another one.
+const ALONE_CHECK: Duration = Duration::from_secs(3);
+/// How long it waits for the answer.
+const ALONE_ANSWER: Duration = Duration::from_secs(5);
 /// How often a connection that is passed on looks whether the other copy is still there.
 const GONE_CHECK: Duration = Duration::from_millis(300);
 /// How long after `STREAM_DRAIN_SECONDS` a copy may still need to give its rooms away.
@@ -545,6 +549,9 @@ impl Cluster {
 
     /// Takes no new rooms and gives the others away: those without an open track now, the rest
     /// when their last track closes, or after `limit`.
+    ///
+    /// Without another copy that could take them there is nothing to wait for: people could
+    /// join nowhere meanwhile. Then it returns, and everybody left is told to connect again.
     pub async fn drain(self: &Arc<Self>, limit: Duration) {
         self.draining.store(true, Ordering::Release);
         let told = self
@@ -556,7 +563,15 @@ impl Cluster {
         }
         let limit = Instant::now() + limit;
         let mut moving = tokio::task::JoinSet::new();
+        let mut asked: Option<Instant> = None;
         loop {
+            if asked.is_none_or(|asked| asked.elapsed() >= ALONE_CHECK) {
+                if self.is_alone().await {
+                    tracing::info!("no other copy can take the rooms: stopping at once");
+                    return;
+                }
+                asked = Some(Instant::now());
+            }
             let now = Instant::now();
             let unless = if now >= limit {
                 Unless::Anything
@@ -588,8 +603,28 @@ impl Cluster {
         }
     }
 
-    /// The last thing: the other copies need not wait for this one's time to be over.
+    /// Whether no other copy could take this one's rooms.
+    async fn is_alone(&self) -> bool {
+        let asking = async {
+            loop {
+                match self.parts.store.another(self.id()).await {
+                    Ok(other) => return other.is_none(),
+                    Err(_) => tokio::time::sleep(DRAIN_CHECK).await,
+                }
+            }
+        };
+        // Without Postgres no room can move, and after a while they all stand still.
+        tokio::time::timeout(ALONE_ANSWER, asking)
+            .await
+            .unwrap_or(true)
+    }
+
+    /// The last thing: this copy's name and its rooms leave Postgres, so that nobody has to
+    /// wait for its time to be over. Nothing of the rooms may go out any more.
     pub async fn leave(&self) {
+        for room in self.parts.rooms.all() {
+            room.gate().end();
+        }
         let gone = self.parts.store.unregister(self.id());
         if !matches!(tokio::time::timeout(GOODBYE, gone).await, Ok(Ok(()))) {
             tracing::warn!("this copy could not be removed from Postgres");

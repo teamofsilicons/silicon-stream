@@ -53,6 +53,14 @@ fn seconds(text: &str) -> Result<Duration, String> {
     Duration::try_from_secs_f64(seconds).map_err(|e| e.to_string())
 }
 
+fn on_or_off(text: &str) -> Result<bool, String> {
+    match text.trim() {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err("it must be on or off".to_owned()),
+    }
+}
+
 /// The Silicon Accounts app secret. `Debug` never shows it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AppSecret(String);
@@ -95,6 +103,11 @@ pub struct Config {
     /// HTTP API and WebSocket listen address.
     #[arg(long, env = "STREAM_HTTP_ADDR", default_value = silicon_stream_proto::DEFAULT_HTTP_ADDR)]
     pub http_addr: SocketAddr,
+
+    /// QUIC, on or off. Off: no UDP port is open, people use the WebSocket, and the settings for
+    /// QUIC (address, public host and port, certificate and key) are not needed.
+    #[arg(long, env = "STREAM_QUIC", default_value = "on", action = ArgAction::Set, value_parser = on_or_off)]
+    pub quic: bool,
 
     /// QUIC (UDP) listen address.
     #[arg(long, env = "STREAM_QUIC_ADDR", default_value = silicon_stream_proto::DEFAULT_QUIC_ADDR)]
@@ -152,7 +165,8 @@ pub struct Config {
     #[arg(long, env = "STREAM_OWNERSHIP_SECONDS", default_value = "8", value_parser = seconds)]
     pub ownership: Duration,
 
-    /// How long a stopping copy waits for rooms with an open track, in seconds.
+    /// How long a stopping copy waits for rooms with an open track, in seconds. Without another
+    /// copy that could take its rooms it does not wait at all.
     #[arg(long, env = "STREAM_DRAIN_SECONDS", default_value = "600", value_parser = seconds)]
     pub drain: Duration,
 
@@ -303,6 +317,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             http_addr: SocketAddr::from(([127, 0, 0, 1], silicon_stream_proto::DEFAULT_HTTP_PORT)),
+            quic: true,
             quic_addr: SocketAddr::from(([0, 0, 0, 0], silicon_stream_proto::DEFAULT_QUIC_PORT)),
             public_quic_host: DEFAULT_PUBLIC_QUIC_HOST.to_owned(),
             public_quic_port: None,
@@ -412,8 +427,9 @@ impl Config {
                 "set DATABASE_URL: rooms are kept in Postgres (only STREAM_DEV=1 runs without it, with rooms in memory)"
             );
             anyhow::ensure!(
-                !matches!(self.public_quic_host.trim(), "" | DEFAULT_PUBLIC_QUIC_HOST),
-                "set STREAM_PUBLIC_QUIC_HOST: the name clients use for QUIC"
+                !self.quic
+                    || !matches!(self.public_quic_host.trim(), "" | DEFAULT_PUBLIC_QUIC_HOST),
+                "set STREAM_PUBLIC_QUIC_HOST: the name clients use for QUIC (or STREAM_QUIC=off)"
             );
         }
         if let Some(database) = &self.database_url {
@@ -431,9 +447,9 @@ impl Config {
                 "STREAM_OWNERSHIP_SECONDS must be between 2 and 60"
             );
         }
-        if self.tls_cert.is_none() && !self.dev {
+        if self.quic && self.tls_cert.is_none() && !self.dev {
             anyhow::bail!(
-                "no TLS certificate: set STREAM_TLS_CERT and STREAM_TLS_KEY (PEM files), or STREAM_DEV=1 for a self-signed development certificate"
+                "no TLS certificate: set STREAM_TLS_CERT and STREAM_TLS_KEY (PEM files), STREAM_QUIC=off, or STREAM_DEV=1 for a self-signed development certificate"
             );
         }
         if self.tls_cert.is_some() != self.tls_key.is_some() {
@@ -512,6 +528,29 @@ mod tests {
             ..Config::default()
         };
         assert!(c.validate().is_err(), "0 workers is refused");
+    }
+
+    #[test]
+    fn without_quic_its_settings_are_not_needed() {
+        let on = Config {
+            database_url: Some(DatabaseUrl::new("postgres://stream@localhost/stream")),
+            copy_secret: Some("a made-up secret for tests, long enough".parse().unwrap()),
+            ..Config::default()
+        };
+        assert!(on.quic && on.validate().is_err());
+        let off = Config { quic: false, ..on };
+        off.validate().unwrap();
+        for (text, quic) in [("on", true), ("off", false)] {
+            let c = Config::try_parse_from(["stream-server", "--quic", text]).unwrap();
+            assert_eq!(c.quic, quic);
+        }
+        assert!(Config::try_parse_from(["stream-server"]).unwrap().quic);
+        for text in ["", "no", "OFF "] {
+            assert!(
+                Config::try_parse_from(["stream-server", "--quic", text]).is_err(),
+                "{text:?}"
+            );
+        }
     }
 
     #[test]

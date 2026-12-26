@@ -433,6 +433,10 @@ impl Database {
     }
 }
 
+/// Stands for the address of a server without QUIC.
+pub const NO_QUIC: SocketAddr =
+    SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 0);
+
 /// The real program, started with `serve`. It listens on free ports of its own choice, which
 /// are read from its log.
 pub struct Program {
@@ -481,6 +485,24 @@ impl Program {
         }
     }
 
+    /// The test clients, talking to this program.
+    pub fn clients(&self, accounts: &Arc<FakeAccounts>, cert_pem: &str) -> TestServer {
+        TestServer {
+            server: None,
+            accounts: accounts.clone(),
+            base: self.base.clone(),
+            quic: self.quic.unwrap_or(NO_QUIC),
+            cert_pem: cert_pem.to_owned(),
+            dir: tempfile::tempdir().unwrap(),
+            http: reqwest::Client::new(),
+        }
+    }
+
+    /// The process id.
+    pub fn pid(&self) -> u32 {
+        self.child.id().unwrap()
+    }
+
     /// Sends a signal by its name: `TERM`, `STOP`, `CONT`, `KILL`.
     pub fn signal(&self, name: &str) {
         let pid = self.child.id().unwrap().to_string();
@@ -520,11 +542,11 @@ impl TestServer {
     ) -> Self {
         let cert_out = config.dev_cert_out.clone();
         let server = silicon_stream_server::start(config).await.unwrap();
-        let cert_pem = std::fs::read_to_string(&cert_out).unwrap();
-        assert_eq!(Some(cert_pem.as_str()), server.dev_cert_pem());
+        let cert_pem = std::fs::read_to_string(&cert_out).unwrap_or_default();
+        assert_eq!(cert_pem, server.dev_cert_pem().unwrap_or_default());
         Self {
             base: format!("http://{}", server.http_addr()),
-            quic: server.quic_addr(),
+            quic: server.quic_addr().unwrap_or(NO_QUIC),
             cert_pem,
             server: Some(server),
             accounts: accounts.into(),

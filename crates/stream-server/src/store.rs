@@ -14,6 +14,9 @@ use uuid::Uuid;
 
 use crate::rooms::RoomConfig;
 
+/// Longest wait for an answer from Postgres.
+const ANSWER: Duration = Duration::from_secs(5);
+
 type Result<T> = std::result::Result<T, sqlx::Error>;
 
 /// Another running copy of the server.
@@ -166,6 +169,13 @@ async fn home(tx: &mut PgConnection, room: Uuid, me: Uuid) -> Result<Option<Peer
     row.as_ref().map(peer).transpose()
 }
 
+/// Gives up a question to Postgres that takes too long, also one without any answer.
+async fn answer<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
+    tokio::time::timeout(ANSWER, work)
+        .await
+        .unwrap_or(Err(sqlx::Error::PoolTimedOut))
+}
+
 /// Lets only one transaction at a time go on for `what`, over all copies.
 async fn one_at_a_time(tx: &mut PgConnection, what: &str) -> Result<()> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -185,6 +195,7 @@ impl Store {
 
     /// Makes this copy known, with its time running from now.
     pub async fn register(&self, me: &Peer, lease: Duration, draining: bool) -> Result<()> {
+        answer(async move {
         sqlx::query(
             "INSERT INTO copies (id, http_addr, quic_addr, certificate_sha256, draining, valid_until)
              VALUES ($1, $2, $3, $4, $5, clock_timestamp() + make_interval(secs => $6))
@@ -200,6 +211,8 @@ impl Store {
         .execute(&self.own)
         .await?;
         Ok(())
+        })
+        .await
     }
 
     /// "I am alive": moves this copy's time forward, writes the counts that changed, and reads
@@ -276,122 +289,145 @@ impl Store {
 
     /// Removes this copy, and with it everything that says where its rooms are.
     pub async fn unregister(&self, me: Uuid) -> Result<()> {
-        sqlx::query("DELETE FROM copies WHERE id = $1")
-            .bind(me)
-            .execute(&self.own)
-            .await?;
-        Ok(())
+        answer(async move {
+            sqlx::query("DELETE FROM copies WHERE id = $1")
+                .bind(me)
+                .execute(&self.own)
+                .await?;
+            Ok(())
+        })
+        .await
     }
 
     /// Removes copies that have been gone for long, and invitation counts nobody needs any
     /// more. Every copy may do this at any time: the second one finds nothing.
     pub async fn tidy(&self) -> Result<()> {
-        sqlx::query("DELETE FROM copies WHERE valid_until < clock_timestamp() - interval '1 hour'")
+        answer(async move {
+            sqlx::query(
+                "DELETE FROM copies WHERE valid_until < clock_timestamp() - interval '1 hour'",
+            )
             .execute(&self.own)
             .await?;
-        sqlx::query("DELETE FROM invitation_counts WHERE since < now() - interval '1 hour'")
-            .execute(&self.own)
-            .await?;
-        Ok(())
+            sqlx::query("DELETE FROM invitation_counts WHERE since < now() - interval '1 hour'")
+                .execute(&self.own)
+                .await?;
+            Ok(())
+        })
+        .await
     }
 
     /// Another living copy that still takes rooms, the one with the fewest.
     pub async fn another(&self, me: Uuid) -> Result<Option<Peer>> {
-        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT {PEER} FROM copies c
+        answer(async move {
+            let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT {PEER} FROM copies c
              WHERE c.id <> $1 AND NOT c.draining AND c.valid_until > clock_timestamp()
              ORDER BY (SELECT count(*) FROM room_homes h WHERE h.copy = c.id), random() LIMIT 1"
-        )))
-        .bind(me)
-        .fetch_optional(&self.pool)
-        .await?;
-        row.as_ref().map(peer).transpose()
+            )))
+            .bind(me)
+            .fetch_optional(&self.pool)
+            .await?;
+            row.as_ref().map(peer).transpose()
+        })
+        .await
     }
 
     // --- Rooms -------------------------------------------------------------------------
 
     /// A room and its home.
     pub async fn look(&self, room: Uuid) -> Result<Option<Stored>> {
-        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT r.config, {PEER} FROM rooms r
+        answer(async move {
+            let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT r.config, {PEER} FROM rooms r
              LEFT JOIN room_homes h ON h.room = r.id LEFT JOIN copies c ON c.id = h.copy
              WHERE r.id = $1"
-        )))
-        .bind(room)
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some(row) = row else { return Ok(None) };
-        let Json(config) = row.try_get("config")?;
-        let home = match row.try_get::<Option<Uuid>, _>("id")? {
-            Some(_) => Some(peer(&row)?),
-            None => None,
-        };
-        Ok(Some(Stored { config, home }))
+            )))
+            .bind(room)
+            .fetch_optional(&self.pool)
+            .await?;
+            let Some(row) = row else { return Ok(None) };
+            let Json(config) = row.try_get("config")?;
+            let home = match row.try_get::<Option<Uuid>, _>("id")? {
+                Some(_) => Some(peer(&row)?),
+                None => None,
+            };
+            Ok(Some(Stored { config, home }))
+        })
+        .await
     }
 
     /// Makes `me` the room's home, unless a living copy is. At most one copy gets it: the
     /// room's row is locked, and so is an old home whose time is over.
     pub async fn take(&self, room: Uuid, me: Uuid) -> Result<Taken> {
-        let mut tx = self.pool.begin().await?;
-        let Some(config) = locked(&mut tx, room).await? else {
-            return Ok(Taken::NoRoom);
-        };
-        if let Some(home) = home(&mut tx, room, me).await? {
-            if home.id == me {
-                return Ok(Taken::Mine(config));
+        answer(async move {
+            let mut tx = self.pool.begin().await?;
+            let Some(config) = locked(&mut tx, room).await? else {
+                return Ok(Taken::NoRoom);
+            };
+            if let Some(home) = home(&mut tx, room, me).await? {
+                if home.id == me {
+                    return Ok(Taken::Mine(config));
+                }
+                if !home.left.is_zero() {
+                    return Ok(Taken::Elsewhere(home));
+                }
             }
-            if !home.left.is_zero() {
-                return Ok(Taken::Elsewhere(home));
-            }
-        }
-        let taken = sqlx::query(
-            "INSERT INTO room_homes (room, copy)
+            let taken = sqlx::query(
+                "INSERT INTO room_homes (room, copy)
              SELECT $1, id FROM copies WHERE id = $2 AND NOT draining
              ON CONFLICT (room) DO UPDATE SET copy = excluded.copy, members = 0, tracks = 0",
-        )
-        .bind(room)
-        .bind(me)
-        .execute(&mut *tx)
-        .await?;
-        if taken.rows_affected() == 0 {
-            return Ok(Taken::NotNow);
-        }
-        tx.commit().await?;
-        Ok(Taken::Mine(config))
+            )
+            .bind(room)
+            .bind(me)
+            .execute(&mut *tx)
+            .await?;
+            if taken.rows_affected() == 0 {
+                return Ok(Taken::NotNow);
+            }
+            tx.commit().await?;
+            Ok(Taken::Mine(config))
+        })
+        .await
     }
 
     /// Gives a room free again.
     pub async fn give_back(&self, room: Uuid, me: Uuid) -> Result<()> {
-        sqlx::query("DELETE FROM room_homes WHERE room = $1 AND copy = $2")
-            .bind(room)
-            .bind(me)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
+        answer(async move {
+            sqlx::query("DELETE FROM room_homes WHERE room = $1 AND copy = $2")
+                .bind(room)
+                .bind(me)
+                .execute(&self.pool)
+                .await?;
+            Ok(())
+        })
+        .await
     }
 
     /// Saves a new room. `None` when its owner already has `max` rooms.
     pub async fn create(&self, mut config: RoomConfig, max: u32) -> Result<Option<RoomConfig>> {
-        let owner = config.owner_key_text();
-        let mut tx = self.pool.begin().await?;
-        one_at_a_time(&mut tx, &format!("rooms of {owner}")).await?;
-        let (owned, now): (i64, time::OffsetDateTime) =
-            sqlx::query_as("SELECT count(*), now() FROM rooms WHERE owner_key = $1")
+        answer(async move {
+            let owner = config.owner_key_text();
+            let mut tx = self.pool.begin().await?;
+            one_at_a_time(&mut tx, &format!("rooms of {owner}")).await?;
+            let (owned, now): (i64, time::OffsetDateTime) =
+                sqlx::query_as("SELECT count(*), now() FROM rooms WHERE owner_key = $1")
+                    .bind(&owner)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if owned >= i64::from(max) {
+                return Ok(None);
+            }
+            (config.created_at, config.updated_at) = (now, now);
+            sqlx::query("INSERT INTO rooms (id, owner_key, config) VALUES ($1, $2, $3)")
+                .bind(config.id)
                 .bind(&owner)
-                .fetch_one(&mut *tx)
+                .bind(Json(&config))
+                .execute(&mut *tx)
                 .await?;
-        if owned >= i64::from(max) {
-            return Ok(None);
-        }
-        (config.created_at, config.updated_at) = (now, now);
-        sqlx::query("INSERT INTO rooms (id, owner_key, config) VALUES ($1, $2, $3)")
-            .bind(config.id)
-            .bind(&owner)
-            .bind(Json(&config))
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        Ok(Some(config))
+            tx.commit().await?;
+            Ok(Some(config))
+        })
+        .await
     }
 
     /// Changes a room's settings, unless a living copy other than `me` is its home.
@@ -401,88 +437,106 @@ impl Store {
         me: Uuid,
         change: impl FnOnce(&mut RoomConfig),
     ) -> Result<Changed> {
-        let mut tx = self.pool.begin().await?;
-        let Some(mut config) = locked(&mut tx, room).await? else {
-            return Ok(Changed::NoRoom);
-        };
-        if home(&mut tx, room, me)
-            .await?
-            .is_some_and(|home| home.id != me && !home.left.is_zero())
-        {
-            return Ok(Changed::Elsewhere);
-        }
-        change(&mut config);
-        config.updated_at = sqlx::query_scalar("SELECT now()")
-            .fetch_one(&mut *tx)
-            .await?;
-        sqlx::query("UPDATE rooms SET config = $2, version = version + 1 WHERE id = $1")
-            .bind(room)
-            .bind(Json(&config))
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        Ok(Changed::Done(config))
+        answer(async move {
+            let mut tx = self.pool.begin().await?;
+            let Some(mut config) = locked(&mut tx, room).await? else {
+                return Ok(Changed::NoRoom);
+            };
+            if home(&mut tx, room, me)
+                .await?
+                .is_some_and(|home| home.id != me && !home.left.is_zero())
+            {
+                return Ok(Changed::Elsewhere);
+            }
+            change(&mut config);
+            config.updated_at = sqlx::query_scalar("SELECT now()")
+                .fetch_one(&mut *tx)
+                .await?;
+            sqlx::query("UPDATE rooms SET config = $2, version = version + 1 WHERE id = $1")
+                .bind(room)
+                .bind(Json(&config))
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            Ok(Changed::Done(config))
+        })
+        .await
     }
 
     /// Deletes a room, unless a living copy other than `me` is its home.
     pub async fn delete(&self, room: Uuid, me: Uuid) -> Result<Changed> {
-        let mut tx = self.pool.begin().await?;
-        let Some(config) = locked(&mut tx, room).await? else {
-            return Ok(Changed::NoRoom);
-        };
-        if home(&mut tx, room, me)
-            .await?
-            .is_some_and(|home| home.id != me && !home.left.is_zero())
-        {
-            return Ok(Changed::Elsewhere);
-        }
-        sqlx::query("DELETE FROM rooms WHERE id = $1")
-            .bind(room)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        Ok(Changed::Done(config))
+        answer(async move {
+            let mut tx = self.pool.begin().await?;
+            let Some(config) = locked(&mut tx, room).await? else {
+                return Ok(Changed::NoRoom);
+            };
+            if home(&mut tx, room, me)
+                .await?
+                .is_some_and(|home| home.id != me && !home.left.is_zero())
+            {
+                return Ok(Changed::Elsewhere);
+            }
+            sqlx::query("DELETE FROM rooms WHERE id = $1")
+                .bind(room)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            Ok(Changed::Done(config))
+        })
+        .await
     }
 
     // --- Lists -------------------------------------------------------------------------
 
     /// The rooms of these owners (`rooms.owner_key`), oldest first.
     pub async fn owned_by(&self, owners: &[String]) -> Result<Vec<Listed>> {
-        self.listed("r.owner_key = ANY($1)", |q| q.bind(owners.to_vec()))
-            .await
+        answer(async move {
+            self.listed("r.owner_key = ANY($1)", |q| q.bind(owners.to_vec()))
+                .await
+        })
+        .await
     }
 
     /// The personal rooms of others whose join rule is `only` and names the account.
     pub async fn shared_with(&self, account: &str) -> Result<Vec<Listed>> {
-        let named = serde_json::json!([{ "uuid": account }]);
-        self.listed(
-            "r.config -> 'join' ->> 'mode' = 'only' AND r.config -> 'join' -> 'accounts' @> $1
+        answer(async move {
+            let named = serde_json::json!([{ "uuid": account }]);
+            self.listed(
+                "r.config -> 'join' ->> 'mode' = 'only' AND r.config -> 'join' -> 'accounts' @> $1
              AND r.owner_key LIKE 'person:%' AND r.owner_key <> 'person:' || $2",
-            |q| q.bind(Json(named)).bind(account.to_owned()),
-        )
+                |q| q.bind(Json(named)).bind(account.to_owned()),
+            )
+            .await
+        })
         .await
     }
 
     /// Whether any organization has a room.
     pub async fn organizations_have_rooms(&self) -> Result<bool> {
-        sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM rooms WHERE owner_key >= 'organization:'
+        answer(async move {
+            sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM rooms WHERE owner_key >= 'organization:'
              AND owner_key < 'organization;')",
-        )
-        .fetch_one(&self.pool)
+            )
+            .fetch_one(&self.pool)
+            .await
+        })
         .await
     }
 
     /// Which of these rooms have an open track on a living copy.
     pub async fn with_tracks(&self, rooms: &[Uuid]) -> Result<std::collections::HashSet<Uuid>> {
-        let rooms: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT h.room FROM room_homes h JOIN copies c ON c.id = h.copy
+        answer(async move {
+            let rooms: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT h.room FROM room_homes h JOIN copies c ON c.id = h.copy
              WHERE h.room = ANY($1) AND h.tracks > 0 AND c.valid_until > clock_timestamp()",
-        )
-        .bind(rooms)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rooms.into_iter().collect())
+            )
+            .bind(rooms)
+            .fetch_all(&self.pool)
+            .await?;
+            Ok(rooms.into_iter().collect())
+        })
+        .await
     }
 
     async fn listed<'q>(
@@ -522,31 +576,34 @@ impl Store {
         me: Uuid,
         mine: impl FnOnce(u32) -> Option<u32>,
     ) -> Result<bool> {
-        let mut tx = self.pool.begin().await?;
-        one_at_a_time(&mut tx, &format!("sessions of {account}")).await?;
-        let others: i64 = sqlx::query_scalar(
-            "SELECT coalesce(sum(s.sessions), 0) FROM account_sessions s
+        answer(async move {
+            let mut tx = self.pool.begin().await?;
+            one_at_a_time(&mut tx, &format!("sessions of {account}")).await?;
+            let others: i64 = sqlx::query_scalar(
+                "SELECT coalesce(sum(s.sessions), 0) FROM account_sessions s
              JOIN copies c ON c.id = s.copy AND c.valid_until > clock_timestamp()
              WHERE s.account = $1 AND s.copy <> $2",
-        )
-        .bind(account)
-        .bind(me)
-        .fetch_one(&mut *tx)
-        .await?;
-        let Some(sessions) = mine(u32::try_from(others).unwrap_or(u32::MAX)) else {
-            return Ok(false);
-        };
-        sqlx::query(
-            "INSERT INTO account_sessions (account, copy, sessions) VALUES ($1, $2, $3)
+            )
+            .bind(account)
+            .bind(me)
+            .fetch_one(&mut *tx)
+            .await?;
+            let Some(sessions) = mine(u32::try_from(others).unwrap_or(u32::MAX)) else {
+                return Ok(false);
+            };
+            sqlx::query(
+                "INSERT INTO account_sessions (account, copy, sessions) VALUES ($1, $2, $3)
              ON CONFLICT (account, copy) DO UPDATE SET sessions = excluded.sessions",
-        )
-        .bind(account)
-        .bind(me)
-        .bind(int(sessions))
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        Ok(true)
+            )
+            .bind(account)
+            .bind(me)
+            .bind(int(sessions))
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(true)
+        })
+        .await
     }
 
     /// Writes how many sessions these accounts have on this copy after some ended. `now` is
@@ -557,6 +614,7 @@ impl Store {
         me: Uuid,
         now: impl FnOnce() -> Vec<u32>,
     ) -> Result<()> {
+        answer(async move {
         let mut tx = self.pool.begin().await?;
         // In one order everywhere, so that two copies never wait for each other in a circle.
         sqlx::query(
@@ -584,6 +642,8 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         tx.commit().await
+        })
+        .await
     }
 
     /// Counts one more invitation of `account`; `false` when it already sent `max` within
@@ -594,21 +654,24 @@ impl Store {
         max: u32,
         window: Duration,
     ) -> Result<bool> {
-        let counted = sqlx::query(
-            "INSERT INTO invitation_counts AS i (account, sent) VALUES ($1, 1)
+        answer(async move {
+            let counted = sqlx::query(
+                "INSERT INTO invitation_counts AS i (account, sent) VALUES ($1, 1)
              ON CONFLICT (account) DO UPDATE SET
                 sent = CASE WHEN i.since <= now() - make_interval(secs => $3) THEN 1
                        ELSE i.sent + 1 END,
                 since = CASE WHEN i.since <= now() - make_interval(secs => $3) THEN now()
                         ELSE i.since END
              WHERE i.sent < $2 OR i.since <= now() - make_interval(secs => $3)",
-        )
-        .bind(account)
-        .bind(int(max))
-        .bind(window.as_secs_f64())
-        .execute(&self.pool)
-        .await?;
-        Ok(counted.rows_affected() > 0)
+            )
+            .bind(account)
+            .bind(int(max))
+            .bind(window.as_secs_f64())
+            .execute(&self.pool)
+            .await?;
+            Ok(counted.rows_affected() > 0)
+        })
+        .await
     }
 }
 

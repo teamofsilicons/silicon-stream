@@ -26,6 +26,9 @@ pub const DEFAULT_HTTP_ADDR: &str = "127.0.0.1:8780";
 pub const DEFAULT_QUIC_ADDR: &str = "0.0.0.0:8781";
 /// Default `STREAM_PUBLIC_QUIC_HOST`.
 pub const DEFAULT_PUBLIC_QUIC_HOST: &str = "localhost";
+/// The QUIC host in `GET /v1/meta` of a server that takes no QUIC. Names under `.invalid` never
+/// resolve, so a client that does not know about that fails at once.
+pub const QUIC_OFF_HOST: &str = "quic-is-off.invalid";
 
 /// HTTP API base path.
 pub const API_BASE: &str = "/v1";

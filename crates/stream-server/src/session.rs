@@ -384,7 +384,9 @@ where
         match hub.find(hello.room).await {
             Ok(Place::NoRoom) => return kick(KickReason::NotFound, NO_SUCH_ROOM.to_owned()),
             Ok(Place::Elsewhere(route)) => {
-                if passed {
+                // Passed on already; or a QUIC connection to a copy that has no QUIC, while
+                // that is being switched. The client should connect again.
+                if passed || (via == Via::Quic && route.peer.quic.is_none()) {
                     return Entered::Refused(Close::Shutdown);
                 }
                 if let Some(there) = pass_on(route).await {

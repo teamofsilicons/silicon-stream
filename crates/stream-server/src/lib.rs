@@ -5,7 +5,7 @@
 //! # async fn demo() -> anyhow::Result<()> {
 //! let config = silicon_stream_server::Config { dev: true, ..Default::default() };
 //! let server = silicon_stream_server::start(config).await?;
-//! println!("HTTP on {}, QUIC on {}", server.http_addr(), server.quic_addr());
+//! println!("HTTP on {}, QUIC on {:?}", server.http_addr(), server.quic_addr());
 //! server.shutdown().await;
 //! # Ok(()) }
 //! ```
