@@ -384,11 +384,25 @@ fn cases(method: &str, path: &str, t: &Things) -> Vec<Case> {
             case("normal", &ALICE, path, 200, "\"total\""),
             case("somebody else", &MALLORY, path, 200, "\"total\":0").never("Bobby"),
             case(
+                "a large page",
+                &ALICE,
+                format!("{path}?limit=1000"),
+                200,
+                "\"limit\":200",
+            ),
+            case(
                 "wrong page",
+                &ALICE,
+                format!("{path}?offset=-1"),
+                422,
+                "invalid_page",
+            ),
+            case(
+                "no number",
                 &ALICE,
                 format!("{path}?limit=many"),
                 400,
-                "invalid_page",
+                "contacts_error",
             ),
         ],
         ("POST", "/v1/contacts") => vec![
