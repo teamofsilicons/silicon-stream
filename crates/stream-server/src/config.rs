@@ -22,6 +22,8 @@ use silicon_stream_proto::{
     TOKEN_GRACE,
 };
 
+use crate::db::DatabaseUrl;
+
 /// How long a QUIC listener may withhold the stream credit the server needs to open a
 /// reliable track's stream before it is kicked `too_slow`.
 pub const UNI_STREAM_TIMEOUT: Duration = Duration::from_secs(10);
@@ -33,6 +35,9 @@ pub const HTTP_BODY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Most plain HTTP connections open at once (WebSocket sessions count toward
 /// `STREAM_MAX_CONNECTIONS` instead, once upgraded).
 pub const MAX_HTTP_CONNECTIONS: u32 = 10_000;
+
+/// Most connections one copy opens to Postgres.
+pub const DEFAULT_DATABASE_CONNECTIONS: u32 = 5;
 
 /// The Silicon Accounts app secret. `Debug` never shows it.
 #[derive(Clone, PartialEq, Eq)]
@@ -108,6 +113,15 @@ pub struct Config {
         default_value = "./stream-dev-cert.pem"
     )]
     pub dev_cert_out: PathBuf,
+
+    /// Postgres, where rooms are kept: postgres://user:password@host/database. Only
+    /// development mode runs without it, with rooms in memory.
+    #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+    pub database_url: Option<DatabaseUrl>,
+
+    /// Most connections to Postgres.
+    #[arg(long, env = "STREAM_DATABASE_CONNECTIONS", default_value_t = DEFAULT_DATABASE_CONNECTIONS)]
+    pub database_connections: u32,
 
     /// Room configuration snapshot file (rooms survive restarts). Unset: rooms live in memory.
     #[arg(long, env = "STREAM_STATE_FILE")]
@@ -261,6 +275,8 @@ impl Default for Config {
             tls_key: None,
             dev: false,
             dev_cert_out: PathBuf::from("./stream-dev-cert.pem"),
+            database_url: None,
+            database_connections: DEFAULT_DATABASE_CONNECTIONS,
             state_file: None,
             accounts_backend_url: ACCOUNTS_BACKEND_URL.to_owned(),
             accounts_app_id: APP_ID.to_owned(),

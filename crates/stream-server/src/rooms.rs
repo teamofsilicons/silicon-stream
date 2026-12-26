@@ -2,6 +2,7 @@
 //! never changes) and the registry of rooms.
 
 use std::collections::{BTreeSet, HashMap};
+use std::fmt;
 use std::sync::{Arc, RwLock};
 
 use serde::{Deserialize, Serialize};
@@ -135,13 +136,32 @@ pub enum InsertError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Closed;
 
-#[derive(Hash, PartialEq, Eq, Clone)]
-enum OwnerKey {
+/// Whose limit of rooms a room counts for (`rooms.owner_key` in Postgres).
+#[derive(Debug, Hash, PartialEq, Eq, Clone)]
+pub enum OwnerKey {
+    /// `person:<account id>`
     Personal(AccountUuid),
+    /// `organization:<id>`
     Organization(String),
 }
+
+impl fmt::Display for OwnerKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Personal(account) => write!(f, "person:{account}"),
+            Self::Organization(id) => write!(f, "organization:{id}"),
+        }
+    }
+}
+
 impl RoomConfig {
-    fn owner_key(&self) -> OwnerKey {
+    /// `rooms.owner_key` in Postgres: `person:<account id>` or `organization:<id>`.
+    pub fn owner_key_text(&self) -> String {
+        self.owner_key().to_string()
+    }
+
+    /// Whose room this is.
+    pub fn owner_key(&self) -> OwnerKey {
         match &self.organization {
             Some(org) => OwnerKey::Organization(org.id.clone()),
             None => OwnerKey::Personal(self.owner.uuid),

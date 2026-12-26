@@ -17,12 +17,15 @@
 //! connections: timeouts and cap), `state` (the state file), `server` (start and shutdown).
 
 mod accounts;
+pub mod cli;
 pub mod config;
 mod contacts;
+pub mod db;
 mod http;
 mod hub;
 mod listener;
 mod live;
+pub mod move_data;
 mod organizations;
 mod outbox;
 mod people;
