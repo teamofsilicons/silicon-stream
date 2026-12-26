@@ -46,7 +46,8 @@ What is missing before Stream may run as two copies:
 
 1. `bash deploy/pods/two-copies.sh` passes, every part of it. It checks that everybody gets every frame whichever copy they are on, and that a room never
    has two homes, also when a copy stops, breaks or sleeps.
-2. In `deploy/pod.yaml`: remove `update: stop_first`, set `max` in `scale` to more than 1, and `stop_seconds` to 630.
+2. In `deploy/pod.yaml`: remove `update: stop_first`, set `max` in `scale` to more than 1, and `stop_seconds` to 660: up to 600 seconds
+   for running streams, up to 20 for the last rooms, and about 12 to end.
 3. Decide about QUIC resets. A copy answers packets of a connection it doesn't know with "this connection is over", so that people notice a crash at
    once. With two copies, somebody who can read a person's packets on the way could send them to the wrong copy and end that person's connection this
    way (RFC 9000, section 21.11). They can't read or change anything.

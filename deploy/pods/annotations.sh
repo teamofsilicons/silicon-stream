@@ -22,9 +22,9 @@ else
     plain | awk '
       /^error(\[|:)/ { error = $0; next }
       error != "" && /--> / { sub(/^.*--> /, ""); print $0 ": " error; error = "" }'
-    # The message of a panic is in the line after it.
     # Why an image does not build, when it is not a compile error.
     plain | grep -E '^why: |^ERROR: '
+    # The message of a panic is in the line after it.
     plain | awk '/panicked at/ { place = $0; if ((getline message) > 0) print place " " message }'
     grep -hE '^test .* FAILED|(^|  )FAILED |: (is missing|the server uses)|^ +STREAM_.* is missing|^Diff in|does not build|parts passed' "${files[@]}"
     plain | grep -E '^error'
