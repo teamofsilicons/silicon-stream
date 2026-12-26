@@ -1,0 +1,83 @@
+# Checks the server for a pod: builds the image, tests the server and the client, and runs two copies of
+# the finished image against each other. It holds no secret, uploads no image and deploys nothing.
+name: pod
+
+on:
+  push:
+    branches: [next/pods]
+
+permissions:
+  contents: read
+
+# A new push cancels the run of the one before.
+concurrency:
+  group: pod-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  pod:
+    name: Pod
+    # ARM Linux, like the machines the pods run on.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 3s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+        with:
+          toolchain: "1.98"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # From here on every step runs, also after one that failed: one run shows everything that is wrong.
+      - name: Server tests, with Postgres
+        if: ${{ !cancelled() }}
+        env:
+          # A made-up database on this machine only. Without it the tests that need Postgres skip themselves.
+          STREAM_TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres
+        run: |
+          if [ ! -d migrations ]; then echo "::warning::The part with Postgres is not there yet: only the older tests run."; fi
+          cargo test --locked -p silicon-stream-server --no-fail-fast
+
+      - name: Client tests, with the real server
+        if: ${{ !cancelled() }}
+        env:
+          # Named here, so that the end-to-end tests fail if the server is missing. They would skip themselves.
+          STREAM_SERVER_BIN: ${{ github.workspace }}/target/debug/stream-server
+        run: |
+          cargo build --locked -p silicon-stream-server
+          cargo test --locked -p silicon-stream-cli --no-fail-fast
+
+      - name: Format and lint
+        if: ${{ !cancelled() }}
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Image
+        id: image
+        if: ${{ !cancelled() }}
+        run: |
+          docker build --progress=plain -t stream-server:check .
+          docker image inspect stream-server:check --format '{{.Architecture}}, {{.Size}} bytes, user {{.Config.User}}'
+          docker run --rm --read-only stream-server:check --version
+
+      - name: Two copies test
+        if: ${{ !cancelled() && steps.image.outcome == 'success' }}
+        env:
+          STREAM_IMAGE: stream-server:check
+        run: |
+          if [ ! -f deploy/pods/two-copies.sh ]; then echo "::warning::The two copies test is not there yet: nothing was checked."; exit 0; fi
+          bash deploy/pods/two-copies.sh
