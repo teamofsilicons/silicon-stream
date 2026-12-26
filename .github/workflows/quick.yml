@@ -1,0 +1,45 @@
+# Temporary, only on the branch next/pods-quick-program, which is never merged: measures the state before the quick
+# wins (58ba247), and the state of this commit when it differs, on one machine, one after the other.
+name: quick-measure
+
+on:
+  push:
+    branches: [next/pods-quick-program]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quick-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    name: Measure
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Images
+        shell: bash
+        run: |
+          git worktree add -q "$RUNNER_TEMP/before" 58ba247
+          docker build --progress=plain -t stream-server:before "$RUNNER_TEMP/before" 2>&1 | tail -5
+          if git diff --quiet 58ba247 HEAD -- crates migrations Cargo.toml Cargo.lock Dockerfile; then
+            echo "the server is the same"
+          else
+            docker build --progress=plain -t stream-server:after . 2>&1 | tail -5
+          fi
+      - name: Before
+        shell: bash
+        run: bash deploy/pods/measure.sh stream-server:before 2>&1 | tee "$RUNNER_TEMP/before.log"
+      - name: After
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          if docker image inspect stream-server:after >/dev/null 2>&1; then
+            bash deploy/pods/measure.sh stream-server:after 2>&1 | tee "$RUNNER_TEMP/after.log"
+          fi
