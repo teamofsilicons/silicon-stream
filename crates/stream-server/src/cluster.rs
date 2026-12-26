@@ -190,9 +190,9 @@ impl Cluster {
     }
 
     /// How long somebody who arrives may wait for a room whose copy just died: until its time
-    /// is over, and a little for the rest.
+    /// is over, and a little for the rest. Our clients wait ten seconds for an answer.
     pub fn patience(&self) -> Duration {
-        self.parts.lease_time + Duration::from_secs(4)
+        self.parts.lease_time + Duration::from_secs(1)
     }
 
     // --- Where a room is ---------------------------------------------------------------

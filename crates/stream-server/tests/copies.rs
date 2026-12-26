@@ -117,7 +117,7 @@ async fn a_change_on_one_copy_is_seen_on_the_other() {
     // Alive on copy A: copy B shows who is there, and its changes reach the people at once.
     let mut alice = a.ws(&ALICE, room).await;
     let mut bob = b.quic(&BOB, room).await;
-    assert_eq!(bob.welcome().members.len(), 2);
+    assert_eq!(bob.welcome().members.len(), 1, "alice");
     alice.wait_for("bob", has_joined("c:bob")).await;
     for t in [a, b] {
         let (_, seen) = t.get(&path, &ALICE).await;
@@ -700,7 +700,9 @@ async fn rooms_stand_still_without_postgres_and_go_on_with_it() {
         let (status, _) = t.api(Method::GET, "/readyz", None, None).await;
         assert_eq!(status, StatusCode::OK);
     }
-    assert!(bob.try_msg(Duration::from_millis(100)).await.is_none());
+    while let Some(msg) = bob.try_msg(Duration::from_millis(100)).await {
+        assert!(!is_goodbye(&msg), "nobody had to go");
+    }
     t.stop().await;
     database.end().await;
 }

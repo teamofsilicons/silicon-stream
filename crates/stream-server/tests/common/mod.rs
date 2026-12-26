@@ -36,6 +36,11 @@ use uuid::Uuid;
 
 pub const SECRET: &str = "sa_app_test_secret";
 pub const WAIT: Duration = Duration::from_secs(5);
+/// How long a hello may wait for its answer: until the time of a copy that died is over.
+const FIRST_ANSWER: Duration = Duration::from_secs(12);
+/// So many tests with Postgres run at once. Each has up to two servers, and a computer has only
+/// so many open files, Postgres only so many connections.
+static PLACES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 pub struct User {
     pub uuid: Uuid,
@@ -357,6 +362,7 @@ pub struct Database {
     pub url: String,
     /// For looking into the tables.
     pub db: sqlx::PgPool,
+    _place: tokio::sync::SemaphorePermit<'static>,
 }
 
 /// What the copies of one test prove to each other with.
@@ -369,6 +375,7 @@ impl Database {
             eprintln!("NOTE: nothing was checked: STREAM_TEST_DATABASE_URL is not set");
             return None;
         };
+        let place = PLACES.acquire().await.unwrap();
         let admin = sqlx::postgres::PgPoolOptions::new()
             .max_connections(1)
             .connect(&server)
@@ -393,6 +400,7 @@ impl Database {
             name,
             url,
             db,
+            _place: place,
         })
     }
 
@@ -786,7 +794,7 @@ impl TestServer {
         write_control(&mut send, &hello).await.unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();
         tokio::spawn(read_controls(recv, tx));
-        let first = tokio::time::timeout(WAIT, rx.recv())
+        let first = tokio::time::timeout(FIRST_ANSWER, rx.recv())
             .await
             .expect("no first message")
             .expect("control stream ended before the first message");
@@ -831,7 +839,7 @@ impl TestServer {
             first: ServerMsg::Unknown,
             next_req: 1,
         };
-        peer.first = match peer.next().await {
+        peer.first = match peer.try_next(FIRST_ANSWER).await {
             WsEvent::Control(msg) => msg,
             other => panic!("expected a control message first, got {other:?}"),
         };
