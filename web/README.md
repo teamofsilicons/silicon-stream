@@ -54,20 +54,20 @@ Merging to `main` does not update the site.
 ## Settings and addresses
 
 `lib/server/env.ts` reads and checks all of them when a request comes in, so one build works anywhere.
-If one is missing, the site answers with what is wrong.
+The default addresses are in `lib/endpoints.ts`. If a setting is missing, the site answers with what is
+wrong.
 
 | Setting | What it does |
 |---|---|
 | `APP_ID` | Stream's app id at Silicon Accounts |
 | `APP_SECRET` | That app's secret (secret, server only) |
 | `SESSION_SECRET` | At least 32 random bytes that encrypt the cookies (secret) |
-| `ACCOUNTS_URL` | Silicon Accounts |
-| `ACCOUNTS_API_URL` | Optional: another address for calls from server to server |
-| `STREAM_API_URL` | The Stream backend, as browsers reach it |
-| `PUBLIC_URL` | This site's own address. Accounts returns to `{PUBLIC_URL}/auth/callback` |
+| `SILICON_STREAM_URL` | This site's own address. Accounts returns to `{SILICON_STREAM_URL}/auth/callback` |
+| `SILICON_STREAM_BACKEND_URL` | Optional: the Stream backend, called by the browser |
+| `SILICON_ACCOUNTS_BACKEND_URL` | Optional: the Accounts backend, called by this site's server |
+| `SILICON_ACCOUNTS_URL` | Optional: the sign-in pages. Another company's Accounts names its own |
+| `SILICON_APPS_URL` | Optional: Silicon Apps, for links |
 | `EXTRA_ORIGINS` | Optional: more site addresses that may use `/auth/token` and sign-out |
-
-Links to other Silicon sites are in `lib/app.config.ts`.
 
 ## Where data is kept
 
@@ -79,7 +79,7 @@ waits in the browser tab's session storage, so that a retry sends the same one.
 - **Watching a room makes you a visible member of it.** On `/streams` that is every room whose
   card is on screen. A card that scrolls away keeps what it last showed.
 - **There is no history.** A page shows what happens from the moment it opened.
-- **Changing `SESSION_SECRET` signs everybody out.**
+- **Changing `SESSION_SECRET` or the Accounts backend address signs everybody out.**
 - **An invitation that Ting accepted is not a join.** Look at who is in the room.
 - **Moving between `/streams` pages does not ask the server.** Use the link in
   `components/shell/navigate.tsx`.

@@ -69,7 +69,12 @@ const USERS: [&User; 4] = [&ALICE, &BOB, &CAROL, &MALLORY];
 // Fake Silicon Accounts
 // ---------------------------------------------------------------------------------------
 
+/// The issuer the fake names, in its discovery document and its tokens. As in production it is
+/// not the address the server calls.
+pub const ISSUER: &str = "https://accounts.example";
+
 pub struct FakeAccounts {
+    /// The service address.
     pub url: String,
     key: EncodingKey,
     state: Arc<FakeState>,
@@ -80,6 +85,8 @@ struct FakeState {
     pub introspection: std::sync::Mutex<Option<Value>>,
     introspections: AtomicUsize,
     introspection_down: AtomicBool,
+    /// Published instead of the fake's own `jwks_uri`, when set.
+    jwks_uri: std::sync::Mutex<Option<String>>,
     proofs: std::sync::Mutex<Vec<Value>>,
     jwks: std::sync::RwLock<Jwks>,
     fetches: std::sync::atomic::AtomicUsize,
@@ -136,6 +143,7 @@ impl FakeAccounts {
             introspection: Default::default(),
             introspections: Default::default(),
             introspection_down: Default::default(),
+            jwks_uri: Default::default(),
             jwks: std::sync::RwLock::new(Jwks::new(vec![Jwk::ed25519("k1", x)])),
             fetches: std::sync::atomic::AtomicUsize::new(0),
             jwks_delay_ms: std::sync::atomic::AtomicU64::new(0),
@@ -169,7 +177,21 @@ impl FakeAccounts {
                 Json(json!({"proof_token":format!("sap_test_{}",body["scopes"][0].as_str().unwrap()),"receiving_app":"ting","scopes":body["scopes"]}))
             }))
             .route(
-                "/.well-known/jwks.json",
+                "/.well-known/openid-configuration",
+                get(|State(s): State<Arc<FakeState>>, headers: HeaderMap| async move {
+                    let me = format!("http://{}", headers["host"].to_str().unwrap());
+                    let jwks_uri = s.jwks_uri.lock().unwrap().clone();
+                    Json(json!({
+                        "issuer": ISSUER,
+                        "authorization_endpoint": format!("{ISSUER}/authorize"),
+                        "token_endpoint": format!("{me}/v1/oauth/token"),
+                        "jwks_uri": jwks_uri.unwrap_or_else(|| format!("{me}/keys.json")),
+                    }))
+                }),
+            )
+            // Not where the client package would look by itself: the document says where.
+            .route(
+                "/keys.json",
                 get(|State(s): State<Arc<FakeState>>| async move {
                     s.fetches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let delay = s.jwks_delay_ms.load(std::sync::atomic::Ordering::SeqCst);
@@ -210,7 +232,12 @@ impl FakeAccounts {
         }
     }
 
-    /// Publishes another signing key (key rotation).
+    /// Publishes this address for the signing keys.
+    pub fn set_jwks_uri(&self, uri: &str) {
+        *self.state.jwks_uri.lock().unwrap() = Some(uri.to_owned());
+    }
+
+    /// Answers every introspection with `value`.
     pub fn introspection(&self, value: Option<Value>) {
         *self.state.introspection.lock().unwrap() = value;
     }
@@ -257,7 +284,7 @@ impl FakeAccounts {
     pub fn mint_key(&self, user: &User, seed: u8, kid: &str) -> String {
         let (key, _) = keypair(seed);
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
-        let claims = json!({"iss": self.url, "sub": user.uuid.to_string(), "aud": "silicon-stream",
+        let claims = json!({"iss": ISSUER, "sub": user.uuid.to_string(), "aud": "silicon-stream",
                             "exp": now + 600, "iat": now, "kind": user.kind, "id": user.id,
                             "mid": format!("silicon-stream:{}", user.uuid), "fid": "f1"});
         let mut header = Header::new(Algorithm::EdDSA);
@@ -267,7 +294,7 @@ impl FakeAccounts {
 
     /// A 10-minute access token for `user`.
     pub fn token(&self, user: &User) -> String {
-        self.mint(user, "silicon-stream", 600, &self.url, "k1")
+        self.mint(user, "silicon-stream", 600, ISSUER, "k1")
     }
 
     pub fn mint(&self, user: &User, aud: &str, exp_in: i64, iss: &str, kid: &str) -> String {
@@ -314,7 +341,7 @@ pub fn test_config(accounts_url: &str, dir: &std::path::Path) -> Config {
         quic_addr: "127.0.0.1:0".parse().unwrap(),
         dev: true,
         dev_cert_out: dir.join("dev-cert.pem"),
-        accounts_url: accounts_url.to_owned(),
+        accounts_backend_url: accounts_url.to_owned(),
         accounts_app_secret: Some(AppSecret::new(SECRET)),
         ..Config::default()
     }

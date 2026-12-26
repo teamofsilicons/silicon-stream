@@ -25,7 +25,7 @@ ROOT = Path("/opt/silicon-stream")
 ETC = Path("/etc/silicon-stream")
 CADDY_ETC = Path("/etc/silicon-stream-caddy")
 CADDY_HOME = Path("/var/lib/stream-caddy")
-HOST = "api.stream.teamofsilicons.com"
+HOST = "backend.stream.teamofsilicons.com"
 UNITS = [
     "silicon-stream.service",
     "silicon-stream-caddy.service",

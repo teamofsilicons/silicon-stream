@@ -7,11 +7,11 @@
   },
   "servers": [
     {
-      "url": "https://api.stream.teamofsilicons.com"
+      "url": "https://backend.stream.teamofsilicons.com"
     }
   ],
   "externalDocs": {
-    "url": "https://api.stream.teamofsilicons.com/v1/interface.md"
+    "url": "https://backend.stream.teamofsilicons.com/v1/interface.md"
   },
   "security": [
     {
@@ -541,7 +541,7 @@
           }
         ],
         "security": [],
-        "description": "Send the Stream token in the first hello message. See https://api.stream.teamofsilicons.com/v1/protocol.md for control messages, track frames, renewal and close events."
+        "description": "Send the Stream token in the first hello message. See https://backend.stream.teamofsilicons.com/v1/protocol.md for control messages, track frames, renewal and close events."
       }
     },
     "/v1/people": {

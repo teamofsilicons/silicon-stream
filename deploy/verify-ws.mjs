@@ -6,7 +6,7 @@
 // wss://…/v1/rooms/{room}/ws, opens a reliable track "ws-check", sends one frame, waits until
 // another member's frame arrives on any track (or 20 s pass) and prints a JSON summary. It never
 // prints the token.
-const [room, api = "https://api.stream.teamofsilicons.com"] = process.argv.slice(2);
+const [room, api = "https://backend.stream.teamofsilicons.com"] = process.argv.slice(2);
 if (!room) { console.error("usage: node deploy/verify-ws.mjs ROOM_ID [API_URL] < token"); process.exit(2); }
 let token = "";
 for await (const chunk of process.stdin) token += chunk;

@@ -16,11 +16,6 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// `aud = "silicon-stream"`.
 pub const APP_ID: &str = "silicon-stream";
 
-/// Default public API URL.
-pub const DEFAULT_API_URL: &str = "https://api.stream.teamofsilicons.com";
-/// Default Silicon Accounts URL.
-pub const DEFAULT_ACCOUNTS_URL: &str = "https://accounts.teamofsilicons.com";
-
 /// Default HTTP (and WebSocket) port.
 pub const DEFAULT_HTTP_PORT: u16 = 8780;
 /// Default QUIC (UDP) port.

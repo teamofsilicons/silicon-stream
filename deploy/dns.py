@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Add only Silicon Stream's DNS records (api.stream A, and stream CNAME when given), preserving the Namecheap zone.
+"""Add only Silicon Stream's DNS records (backend.stream A, and stream CNAME when given), preserving the Namecheap zone.
 
 Dry-run by default. Credentials stay in memory; snapshots contain DNS data only.
 Namecheap replaces the whole zone and offers no compare-and-swap operation: do
@@ -24,7 +24,7 @@ import xml.etree.ElementTree as ET
 
 DOMAIN = "teamofsilicons.com"
 ENDPOINT = "https://api.namecheap.com/xml.response"
-OWNED_HOSTS = {"api.stream", "stream"}
+OWNED_HOSTS = {"backend.stream", "stream"}
 REPO = Path(__file__).resolve().parents[1]
 
 
@@ -158,7 +158,7 @@ def same_zone(left, right):
 
 def plan(zone, api_ip, web):
     """`web` is None or ("A" | "CNAME", address) for stream.teamofsilicons.com (the Vercel site)."""
-    expected = {"api.stream": ("A", api_ip)}
+    expected = {"backend.stream": ("A", api_ip)}
     if web:
         expected["stream"] = web
     additions = []

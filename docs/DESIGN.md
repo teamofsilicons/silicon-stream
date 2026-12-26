@@ -101,11 +101,12 @@ receive (unless it joined with `receive: false`). A session never receives its o
 - App id `stream` on Silicon Accounts. The server holds `ACCOUNTS_APP_SECRET`
   (needed for id→uuid lookups). The CLI is a public client (`public_client: true`).
 - Every API call and every session presents a Silicon Accounts **access token** (EdDSA JWT,
-  `aud = silicon-stream`). The server verifies it locally with the JWKS from
-  `{ACCOUNTS_URL}/.well-known/jwks.json` via `silicon_accounts_client`
+  `aud = silicon-stream`). The server verifies it locally with the issuer and signing keys that
+  `{SILICON_ACCOUNTS_BACKEND_URL}/.well-known/openid-configuration` names, via `silicon_accounts_client`
   (`AppClient::verify_access_token_locally`), caching the key set and refetching once (at most
   every 30 s) when verification fails, which is how key rotation shows up. Check `iss` against
-  `ACCOUNTS_ISSUER` (defaults to `ACCOUNTS_URL`). Pattern to copy:
+  that issuer: it is a name (`https://accounts.teamofsilicons.com` in production), never built from
+  the address Accounts is called at. Pattern to copy:
   `crates/calc-api/src/accounts.rs` in Silicon Calc.
 - The server also asks Accounts whether the token is still active, once per token, and
   remembers a yes for 30 s. Live sessions are checked every 60 s beside their frame loop, so a
@@ -291,9 +292,9 @@ Room ids are UUIDv7 strings.
 Server config (env, also clap flags): `STREAM_HTTP_ADDR` (127.0.0.1:8780), `STREAM_QUIC_ADDR`
 (0.0.0.0:8781), `STREAM_PUBLIC_QUIC_HOST` / `STREAM_PUBLIC_QUIC_PORT` (advertised in meta;
 default `localhost` / the bound port), `STREAM_TLS_CERT`, `STREAM_TLS_KEY`, `STREAM_DEV`,
-`STREAM_DEV_CERT_OUT`, `STREAM_STATE_FILE`, `ACCOUNTS_URL`, `ACCOUNTS_ISSUER`,
-`ACCOUNTS_APP_ID` (stream), `ACCOUNTS_APP_SECRET`, `ACCOUNTS_ALLOW_HTTP` (true for localhost
-stacks), plus the limits above (including `STREAM_MAX_SESSIONS_PER_ACCOUNT` and
+`STREAM_DEV_CERT_OUT`, `STREAM_STATE_FILE`, `SILICON_ACCOUNTS_BACKEND_URL`,
+`SILICON_CONTACTS_BACKEND_URL`, `SILICON_ORGANIZATIONS_BACKEND_URL`, `SILICON_TING_BACKEND_URL`,
+`SILICON_STREAM_URL`, `ACCOUNTS_APP_ID` (stream), `ACCOUNTS_APP_SECRET`, plus the limits above (including `STREAM_MAX_SESSIONS_PER_ACCOUNT` and
 `STREAM_MAX_CONNECTIONS`), `STREAM_WORKER_THREADS` (async runtime workers; default the
 number of CPUs, at most 4), `RUST_LOG`.
 
@@ -305,7 +306,7 @@ Stateless: it never stores tokens; callers hand it one.
 
 ```rust
 let client = StreamClient::builder()
-    .api_url("https://api.stream.teamofsilicons.com")
+    .api_url("https://backend.stream.teamofsilicons.com")
     .access_token(token)              // SecretString-ish; never logged
     .ca_cert_pem(pem)                 // optional, for dev certs
     .build()?;
@@ -339,6 +340,7 @@ JSON containing `{"app_id":"silicon-stream"}`), `silicon-stream login status --j
 ```
 silicon-stream login [--silicon si:x (--stk-stdin|ACCOUNTS_STK)] [--slt slt_…|--slt-stdin]
 silicon-stream login status [--json]      silicon-stream logout      silicon-stream whoami
+silicon-stream config show | set NAME URL | unset NAME
 silicon-stream rooms new [--name N] [--join RULE] [--send RULE]
 silicon-stream rooms ls | show ROOM | set ROOM [--name] [--join RULE] [--send RULE] | rm ROOM
 silicon-stream send ROOM [MESSAGE…] [--track chat] [--mode reliable|lossy] [--type text/plain]
@@ -346,9 +348,11 @@ silicon-stream send ROOM [MESSAGE…] [--track chat] [--mode reliable|lossy] [--
 silicon-stream listen ROOM [--track NAME] [--json] [--raw] [--count N] [--no-receive?]
 ```
 RULE syntax: `everyone`, `owner`, `only:si:a,c:b`, `except:si:mallory`.
-Global: `--api-url`/`STREAM_API_URL` (default `https://api.stream.teamofsilicons.com`),
-`--accounts-url`/`ACCOUNTS_URL` (default `https://accounts.teamofsilicons.com`),
-`--ca-cert`/`STREAM_CA_CERT`, `--json`. `listen` keeps the session alive across token expiry
+Global: `--stream-backend-url`/`SILICON_STREAM_BACKEND_URL` (default
+`https://backend.stream.teamofsilicons.com`), `--accounts-backend-url`/`SILICON_ACCOUNTS_BACKEND_URL`
+(default `https://backend.accounts.teamofsilicons.com`), both also saved with `silicon-stream config
+set` (flag, then environment, then saved setting, then default); a sign-in is used only at the
+addresses it was made with. `--ca-cert`/`STREAM_CA_CERT`, `--json`. `listen` keeps the session alive across token expiry
 (refresh + `reauth`), and so does a streaming `send`: over QUIC with refresh + `reauth`, with
 `--via http` by taking a fresh token before a request once the current one is due. Exit
 codes: 0 ok, 1 error, 2 usage, 3 signed out.
@@ -363,7 +367,7 @@ points.
 
 **Authentication (§3)**
 - The server verifies tokens with `silicon_accounts_client::verify_access_token` (audience
-  `stream`) and then checks `iss` itself against `ACCOUNTS_ISSUER`.
+  `stream`) and then checks `iss` itself against the issuer Accounts publishes.
   `AppClient::verify_access_token_locally` does not check the issuer.
 - The CLI sends keyed refresh (`grant_type=refresh_token` with an `Idempotency-Key`) and
   public-client revoke directly with reqwest. `silicon-accounts-client` 0.9.1 has

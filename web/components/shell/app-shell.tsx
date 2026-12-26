@@ -19,6 +19,7 @@ import { SiliconProvider } from "@teamofsilicons/silicon-ui/lib/silicon-provider
 import { StreamMark } from "@/components/brand";
 import type { SessionAccount } from "@/lib/account";
 import { appConfig } from "@/lib/app.config";
+import type { SiteLinks } from "@/lib/server/accounts";
 import { listRooms } from "@/lib/stream/api";
 import { liveStore } from "@/lib/stream/live";
 import { organizations, type OrganizationContext } from "@/lib/stream/people";
@@ -82,14 +83,18 @@ async function signOut() {
   window.location.assign("/");
 }
 
-function AccountRow({ account, place }: { account: SessionAccount; place: AppShellPlace }) {
+function AccountRow({ account, accountsUrl, place }: { account: SessionAccount; accountsUrl: string | null; place: AppShellPlace }) {
   const { closeMenu } = useAppShell();
   return (
     <AccountMenu name={account.display_name || account.id} avatarSrc={account.pfp_url ?? undefined} detail={account.id} presentation={place === "menu" ? "list" : "menu"}>
-      <AccountMenuItem href={appConfig.links.accounts} target="_blank" rel="noopener noreferrer" icon={<UserRound size={16} strokeWidth={2} aria-hidden="true" />} trailing={<ArrowUpRight size={14} strokeWidth={2} aria-hidden="true" />}>
-        Your Silicon Accounts
-      </AccountMenuItem>
-      <AccountMenuSeparator />
+      {accountsUrl ? (
+        <>
+          <AccountMenuItem href={accountsUrl} target="_blank" rel="noopener noreferrer" icon={<UserRound size={16} strokeWidth={2} aria-hidden="true" />} trailing={<ArrowUpRight size={14} strokeWidth={2} aria-hidden="true" />}>
+            Your Silicon Accounts
+          </AccountMenuItem>
+          <AccountMenuSeparator />
+        </>
+      ) : null}
       <AccountMenuItem
         icon={<LogOut size={16} strokeWidth={2} aria-hidden="true" />}
         onClick={() => {
@@ -103,7 +108,8 @@ function AccountRow({ account, place }: { account: SessionAccount; place: AppShe
   );
 }
 
-export function AppShell({ account, initialRooms, children }: { account: SessionAccount; initialRooms: Room[] | null; children: ReactNode }) {
+export function AppShell({ account, initialRooms, links, children }: { account: SessionAccount; initialRooms: Room[] | null; links: SiteLinks; children: ReactNode }) {
+  const { store, accounts: accountsUrl } = links;
   const pathname = usePathname();
   const [rooms, setRooms] = useState(initialRooms);
   const [roomsError, setRoomsError] = useState<string | null>(null);
@@ -192,9 +198,9 @@ export function AppShell({ account, initialRooms, children }: { account: Session
       run: () => go(`${appConfig.home}/${room.id}`),
     })),
     { id: "room.new", label: "New room", description: "Make a room and say who can join and send", group: "Actions", icon: <Plus size={16} strokeWidth={2} />, keywords: ["create", "add", "make"], run: openNewRoom },
-    { id: "account.accounts", label: "Your Silicon Accounts", description: "Your id, Silicons and sign-in methods", group: "Account", icon: <UserRound size={16} strokeWidth={2} />, keywords: ["profile", "account"], run: () => window.open(appConfig.links.accounts, "_blank", "noreferrer") },
+    ...(accountsUrl ? [{ id: "account.accounts", label: "Your Silicon Accounts", description: "Your id, Silicons and sign-in methods", group: "Account", icon: <UserRound size={16} strokeWidth={2} />, keywords: ["profile", "account"], run: () => window.open(accountsUrl, "_blank", "noreferrer") }] : []),
     { id: "account.signout", label: "Sign out", description: "Sign this browser out of Silicon Stream", group: "Account", icon: <LogOut size={16} strokeWidth={2} />, keywords: ["logout", "log out"], run: () => void signOut() },
-  ], [rooms, account.uuid, openNewRoom]);
+  ], [rooms, account.uuid, accountsUrl, openNewRoom]);
 
   return (
     <Context.Provider value={value}>
@@ -207,11 +213,11 @@ export function AppShell({ account, initialRooms, children }: { account: Session
           </AppLink>
         }
         nav={<SidebarNav pathname={pathname} rooms={rooms} you={account.uuid} />}
-        account={place => <AccountRow account={account} place={place} />}
+        account={place => <AccountRow account={account} accountsUrl={accountsUrl} place={place} />}
         links={
           <>
-            <ButtonLink href={appConfig.links.store} variant="soft" size="xs">Get the CLI</ButtonLink>
-            <ButtonLink href={appConfig.links.accounts} variant="soft" size="xs">Accounts</ButtonLink>
+            <ButtonLink href={store} variant="soft" size="xs">Get the CLI</ButtonLink>
+            {accountsUrl ? <ButtonLink href={accountsUrl} variant="soft" size="xs">Accounts</ButtonLink> : null}
           </>
         }
         sidebarLabel="Rooms and sections"

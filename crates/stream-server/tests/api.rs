@@ -49,17 +49,17 @@ async fn healthz_meta_and_me() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bad_tokens_are_401() {
     let t = TestServer::start().await;
-    let url = t.accounts.url.clone();
+    let address = t.accounts.url.clone();
     let cases = [
         ("no token", None),
         ("garbage", Some("not-a-jwt".to_owned())),
         (
             "expired",
-            Some(t.accounts.mint(&BOB, "silicon-stream", -120, &url, "k1")),
+            Some(t.accounts.mint(&BOB, "silicon-stream", -120, ISSUER, "k1")),
         ),
         (
             "wrong audience",
-            Some(t.accounts.mint(&BOB, "calc", 600, &url, "k1")),
+            Some(t.accounts.mint(&BOB, "calc", 600, ISSUER, "k1")),
         ),
         (
             "wrong issuer",
@@ -67,6 +67,11 @@ async fn bad_tokens_are_401() {
                 t.accounts
                     .mint(&BOB, "silicon-stream", 600, "https://evil.example", "k1"),
             ),
+        ),
+        (
+            // The issuer is a name Accounts publishes, never the address it is called at.
+            "the service address as issuer",
+            Some(t.accounts.mint(&BOB, "silicon-stream", 600, &address, "k1")),
         ),
         ("unknown key", Some(t.accounts.foreign_token(&BOB))),
     ];
@@ -379,7 +384,7 @@ async fn binary_starts_in_dev_mode_and_stops_on_sigterm() {
         .env("STREAM_QUIC_ADDR", format!("127.0.0.1:{quic_port}"))
         .env("STREAM_DEV_CERT_OUT", &cert)
         .env("STREAM_STATE_FILE", &state)
-        .env("ACCOUNTS_URL", "http://127.0.0.1:9")
+        .env("SILICON_ACCOUNTS_BACKEND_URL", "http://127.0.0.1:9")
         .env("RUST_LOG", "warn")
         .kill_on_drop(true)
         .spawn()
@@ -437,6 +442,19 @@ async fn binary_starts_in_dev_mode_and_stops_on_sigterm() {
             .unwrap()
             .contains("\"rooms\"")
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signing_keys_are_never_read_over_plain_http_from_another_machine() {
+    let t = TestServer::start().await;
+    t.accounts
+        .set_jwks_uri("http://accounts.example/.well-known/jwks.json");
+    let (status, body) = t.get("/v1/me", &ALICE).await;
+    assert_eq!(
+        (status, code(&body)),
+        (StatusCode::SERVICE_UNAVAILABLE, "accounts_unavailable")
+    );
+    t.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -61,7 +61,7 @@ pub async fn start(config: Config) -> anyhow::Result<RunningServer> {
             alpn: ALPN_STR.to_owned(),
         },
         ws_path: WS_PATH.to_owned(),
-        accounts_url: config.accounts_url.trim().trim_end_matches('/').to_owned(),
+        accounts_url: config.accounts().to_owned(),
         limits: config.limits(),
     };
     let accounts = Accounts::new(&config)?;

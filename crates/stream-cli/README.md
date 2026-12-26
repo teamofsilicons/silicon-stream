@@ -11,7 +11,8 @@ It is built on the Rust package in `../stream-client` and is released through Si
 ## How it works
 
 1. `src/main.rs` defines every command and its help text, and hands over to one file per topic.
-2. `src/ctx.rs` picks the addresses and loads the saved sign-in.
+2. `src/ctx.rs` picks the addresses (`src/settings.rs` holds the saved ones) and loads the
+   saved sign-in.
 3. `src/session.rs` renews the sign-in when it has less than two minutes left. A lock file makes sure
    that only one process does this at a time.
 4. The command runs: `auth.rs` (login, logout, whoami), `rooms.rs`, `send.rs`, `listen.rs` or
@@ -38,25 +39,26 @@ Without that server program, the tests in `tests/e2e.rs` print a note and pass w
 
 | Flag | Environment | What it does |
 |---|---|---|
-| `--api-url` | `STREAM_API_URL` | The Stream backend |
-| `--accounts-url` | `ACCOUNTS_URL` | Silicon Accounts |
+| `--stream-backend-url` | `SILICON_STREAM_BACKEND_URL` | The Stream backend |
+| `--accounts-backend-url` | `SILICON_ACCOUNTS_BACKEND_URL` | Silicon Accounts |
 | `--ca-cert` | `STREAM_CA_CERT` | Also trust this certificate, for a local server |
 | | `SILICON_HOME` | The folder that holds `.stream/` (default: your home folder) |
 | `--silicon`, `--stk-stdin` | `ACCOUNTS_SILICON`, `ACCOUNTS_STK` | A Silicon's id and STK (secret) for `login` |
 
-A flag wins, then the environment, then the addresses you signed in with, then the defaults in
-`../stream-proto/src/consts.rs`.
+A flag wins, then the environment, then the saved setting, then the defaults in
+`../stream-proto/src/endpoints.rs`. Save an address with
+`silicon-stream config set accounts-backend-url <url>`; `config show` lists the ones in use.
 
 ## Where data is kept
 
-One file, `$SILICON_HOME/.stream/session.json` (else `~/.stream/session.json`). It holds the sign-in, so
-only you can read it. `logout` ends the sign-in at Silicon Accounts and deletes the file. The CLI records
-nothing about how it is used.
+In `$SILICON_HOME/.stream/` (else `~/.stream/`). `session.json` holds the sign-in, so only you can read
+it; `logout` ends the sign-in at Silicon Accounts and deletes the file. `config.json` holds the saved
+addresses. The CLI records nothing about how it is used.
 
 ## Things that surprise people
 
-- **A sign-in belongs to the addresses it was made with.** With another `--api-url` or `--accounts-url` you
-  are signed out, so a token never reaches another service.
+- **A sign-in belongs to the addresses it was made with.** With another backend address you are
+  signed out, so a token never reaches another service.
 - **A room name works only for rooms you own.** For anyone else's room, use its id.
 - **Exit codes mean something:** 0 done, 1 failed, 2 wrong usage, 3 signed out, 130 stopped with Ctrl-C.
 - **`listen` shows only what is sent after it starts.** Nothing is stored or replayed.

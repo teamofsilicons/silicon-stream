@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! STREAM_TOKEN=<access token> cargo run -p silicon-stream-server --example ws_client -- \
-//!     [--api-url http://127.0.0.1:8780] ROOM [--send TRACK [--mode reliable|lossy] [--type CT]]
+//!     [--stream-backend-url http://127.0.0.1:8780] ROOM [--send TRACK [--mode reliable|lossy] [--type CT]]
 //!     [--count N] [--no-receive] [--stay]
 //! ```
 //!
@@ -31,8 +31,12 @@ use uuid::Uuid;
 #[command(about = "Join a Silicon Stream room over WebSocket (STREAM_TOKEN holds the token)")]
 struct Args {
     /// The Silicon Stream API URL (http:// only).
-    #[arg(long, env = "STREAM_API_URL", default_value = "http://127.0.0.1:8780")]
-    api_url: String,
+    #[arg(
+        long,
+        env = "SILICON_STREAM_BACKEND_URL",
+        default_value = "http://127.0.0.1:8780"
+    )]
+    stream_backend_url: String,
     /// The room id.
     room: Uuid,
     /// Open this track and send each stdin line as one frame.
@@ -71,7 +75,7 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 async fn run(args: Args) -> Result<ExitCode, BoxError> {
     let token = std::env::var("STREAM_TOKEN").map_err(|_| "set STREAM_TOKEN to an access token")?;
-    let base = args.api_url.trim_end_matches('/');
+    let base = args.stream_backend_url.trim_end_matches('/');
     let ws_base = base
         .strip_prefix("http://")
         .ok_or("only http:// API URLs are supported (plain ws://)")?;

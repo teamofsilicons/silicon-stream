@@ -15,14 +15,16 @@ mod renew;
 mod rooms;
 mod send;
 mod session;
+mod settings;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{ArgGroup, Args, CommandFactory, Parser, Subcommand, ValueEnum};
+use silicon_stream::proto::endpoints::{ACCOUNTS_BACKEND_URL, STREAM_BACKEND_URL};
 use silicon_stream::{Mode, RuleSpec};
 
-use crate::ctx::{Ctx, Options};
+use crate::ctx::{Addresses, Ctx, Options};
 use crate::error::{CliError, CliResult, exit};
 
 const ABOUT: &str =
@@ -63,8 +65,9 @@ OUTPUT
 listen --json prints one JSON object per line. Notices go to stderr; -q silences them.
 
 ENVIRONMENT
-  STREAM_API_URL    the Silicon Stream service (--api-url)
-  ACCOUNTS_URL      Silicon Accounts (--accounts-url)
+  SILICON_STREAM_BACKEND_URL      the Silicon Stream service (--stream-backend-url)
+  SILICON_ACCOUNTS_BACKEND_URL    the Silicon Accounts service (--accounts-backend-url)
+                    a flag wins, then the environment, then silicon-stream config set
   STREAM_CA_CERT    a CA certificate to trust, e.g. a development server's (--ca-cert)
   SILICON_HOME      the sign-in is kept in $SILICON_HOME/.stream/session.json
                     (default ~/.stream/session.json, mode 0600); it refreshes itself
@@ -94,24 +97,24 @@ struct Global {
     /// Results and errors only: no notices on stderr
     #[arg(short, long, global = true)]
     quiet: bool,
-    /// The Silicon Stream service [default: the one you signed in with, then https://api.stream.teamofsilicons.com]
     #[arg(
         long,
         global = true,
-        env = "STREAM_API_URL",
+        env = "SILICON_STREAM_BACKEND_URL",
         hide_env_values = true,
-        value_name = "URL"
+        value_name = "URL",
+        help = format!("The Silicon Stream service [default: the saved setting, then {STREAM_BACKEND_URL}]")
     )]
-    api_url: Option<String>,
-    /// Silicon Accounts [default: the one you signed in with, then https://accounts.teamofsilicons.com]
+    stream_backend_url: Option<String>,
     #[arg(
         long,
         global = true,
-        env = "ACCOUNTS_URL",
+        env = "SILICON_ACCOUNTS_BACKEND_URL",
         hide_env_values = true,
-        value_name = "URL"
+        value_name = "URL",
+        help = format!("The Silicon Accounts service [default: the saved setting, then {ACCOUNTS_BACKEND_URL}]")
     )]
-    accounts_url: Option<String>,
+    accounts_backend_url: Option<String>,
     /// Also trust this CA certificate (PEM), e.g. the one a development server writes
     #[arg(
         long,
@@ -153,6 +156,19 @@ $SILICON_HOME/.stream/session.json (default ~/.stream), refreshes itself, and la
         after_help = "Example:\n  silicon-stream accounts --json    {\"app_id\": \"stream\", \"api_url\": \"…\", …}"
     )]
     Accounts,
+    /// Show or save which Silicon Stream and Silicon Accounts to use
+    #[command(
+        subcommand,
+        after_help = "\
+Examples:
+  silicon-stream config show
+  silicon-stream config set accounts-backend-url https://accounts-api.example.com
+  silicon-stream config unset accounts-backend-url
+
+Saved in $SILICON_HOME/.stream/config.json (default ~/.stream). A flag or environment variable wins over
+a saved setting. A sign-in is only used at the addresses it was made with: after a change, sign in again."
+    )]
+    Config(settings::ConfigCmd),
     /// Make, list, show, change and delete rooms
     #[command(subcommand)]
     Rooms(RoomsCmd),
@@ -429,10 +445,11 @@ async fn run(ctx: &Ctx, command: Command) -> CliResult<()> {
         Command::Logout => auth::logout(ctx).await,
         Command::Whoami => auth::whoami(ctx).await,
         Command::Accounts => {
-            let value = auth::accounts(Some(ctx.api_url.clone()), Some(ctx.accounts_url.clone()));
+            let value = auth::accounts(&ctx.api_url, &ctx.accounts_url);
             ctx.emit(&value, || auth::accounts_text(&value));
             Ok(())
         }
+        Command::Config(cmd) => settings::run(ctx, cmd),
         Command::Rooms(cmd) => match cmd {
             RoomsCmd::Invite {
                 room,
@@ -572,7 +589,12 @@ fn main() -> ExitCode {
     let json = cli.global.json;
     // `accounts` works anywhere: no home, no network, nothing written.
     if matches!(command, Command::Accounts) && session::home().is_err() {
-        let value = auth::accounts(cli.global.api_url.clone(), cli.global.accounts_url.clone());
+        let use_ = Addresses::pick(
+            cli.global.stream_backend_url,
+            cli.global.accounts_backend_url,
+            &settings::Settings::default(),
+        );
+        let value = auth::accounts(&use_.stream, &use_.accounts);
         if json {
             output::out_line(serde_json::to_string_pretty(&value).unwrap_or_default());
         } else {
@@ -602,8 +624,8 @@ fn main() -> ExitCode {
     let options = Options {
         json,
         quiet: cli.global.quiet,
-        api_url: cli.global.api_url,
-        accounts_url: cli.global.accounts_url,
+        api_url: cli.global.stream_backend_url,
+        accounts_url: cli.global.accounts_backend_url,
         ca_cert: cli.global.ca_cert,
     };
     let code = runtime.block_on(async move {

@@ -12,7 +12,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-HOST = "api.stream.teamofsilicons.com"
+HOST = "backend.stream.teamofsilicons.com"
 STORE = Path("/var/lib/stream-caddy/.local/share/caddy/certificates")
 TARGET = Path("/etc/silicon-stream/tls")
 

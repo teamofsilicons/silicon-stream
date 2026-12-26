@@ -14,7 +14,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,7 @@ use silicon_accounts_client::{AccountsClient, IDEMPOTENCY_HEADER, TokenResponse}
 use tokio::sync::Mutex;
 
 use crate::error::{CliError, CliResult, SIGN_IN_HINT};
+use crate::settings::Settings;
 
 /// Silicon Stream's app id at Silicon Accounts.
 pub const APP_ID: &str = silicon_stream::proto::APP_ID;
@@ -66,7 +67,7 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_expires_at: Option<i64>,
     pub account: SessionAccount,
-    /// The Silicon Accounts the tokens came from (refreshes and sign-outs go there).
+    /// The Silicon Accounts service the tokens came from (refreshes and sign-outs go there).
     pub accounts_url: String,
     /// The Silicon Stream service this sign-in is for.
     #[serde(default)]
@@ -268,15 +269,48 @@ impl Store {
         }
     }
 
-    /// Writes the session atomically (a temporary file, then a rename) with mode 0600.
+    pub fn settings_path(&self) -> PathBuf {
+        self.dir.join("config.json")
+    }
+
+    /// The saved settings (none yet: the empty ones). Never writes.
+    pub fn settings(&self) -> CliResult<Settings> {
+        let path = self.settings_path();
+        match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
+                // Not ignored: the command would then talk to another service than was chosen.
+                CliError::new(
+                    "settings_unreadable",
+                    format!(
+                        "The saved settings at {} can't be read ({e}).",
+                        path.display()
+                    ),
+                    "Fix or delete the file, then save them again with silicon-stream config set.",
+                )
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
+            Err(e) => Err(CliError::file(format!(
+                "Can't read {}: {e}.",
+                path.display()
+            ))),
+        }
+    }
+
+    pub fn save_settings(&self, settings: &Settings) -> CliResult<()> {
+        self.write(&self.settings_path(), "settings", settings)
+    }
+
     pub fn save(&self, session: &Session) -> CliResult<()> {
+        self.write(&self.path(), "sign-in", session)
+    }
+
+    /// Writes a file atomically (a temporary file, then a rename) with mode 0600.
+    fn write<T: Serialize>(&self, path: &Path, what: &str, value: &T) -> CliResult<()> {
         self.ensure_dir()?;
-        let path = self.path();
-        let tmp = self
-            .dir
-            .join(format!(".session.json.{}.tmp", std::process::id()));
-        let json = serde_json::to_vec_pretty(session)
-            .map_err(|e| CliError::internal(format!("Can't encode the sign-in: {e}.")))?;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let tmp = self.dir.join(format!(".{name}.{}.tmp", std::process::id()));
+        let json = serde_json::to_vec_pretty(value)
+            .map_err(|e| CliError::internal(format!("Can't encode the {what}: {e}.")))?;
         let write = || -> std::io::Result<()> {
             let mut options = OpenOptions::new();
             options.write(true).create(true).truncate(true);
@@ -294,14 +328,11 @@ impl Store {
             }
             file.write_all(&json)?;
             file.sync_all()?;
-            fs::rename(&tmp, &path)
+            fs::rename(&tmp, path)
         };
         write().map_err(|e| {
             let _ = fs::remove_file(&tmp);
-            CliError::file(format!(
-                "Can't save the sign-in to {}: {e}.",
-                path.display()
-            ))
+            CliError::file(format!("Can't save the {what} to {}: {e}.", path.display()))
         })
     }
 
@@ -529,7 +560,7 @@ impl Provider {
                     "Silicon Accounts at {} refused to refresh the sign-in for the app silicon-stream: {}",
                     session.accounts_url, f.message
                 ),
-                "Check that --accounts-url points at the Silicon Accounts this Silicon Stream uses.",
+                "Check that --accounts-backend-url points at the Silicon Accounts this Silicon Stream uses.",
             ),
             _ => {
                 let mut e = CliError::new(

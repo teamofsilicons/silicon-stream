@@ -42,13 +42,13 @@ scripts/stop-server.sh
 cargo test --locked -p silicon-stream-server  # real server, stand-in Accounts, no internet
 ```
 
-The env file needs `ACCOUNTS_URL` and `ACCOUNTS_APP_SECRET`: see
+The env file needs `SILICON_ACCOUNTS_BACKEND_URL` and `ACCOUNTS_APP_SECRET`: see
 [Run it locally](../../README.md#run-it-locally). The live server is set up in [deploy/](../../deploy/README.md).
 
 ## Settings and addresses
 
 Every setting is an environment variable with a matching flag, and the flag wins. `src/config.rs` holds
-all of them and most default addresses; the default for Accounts is in `../stream-proto/src/consts.rs`.
+all of them, and the default addresses are in `../stream-proto/src/endpoints.rs`.
 The ones that matter most (the [main README](../../README.md#server-configuration) lists more):
 
 | Setting | What it does |
@@ -57,11 +57,12 @@ The ones that matter most (the [main README](../../README.md#server-configuratio
 | `STREAM_PUBLIC_QUIC_HOST`, `STREAM_PUBLIC_QUIC_PORT` | The QUIC address it tells clients to use |
 | `STREAM_TLS_CERT`, `STREAM_TLS_KEY` | Certificate for QUIC; `STREAM_DEV=1` makes one for local use |
 | `STREAM_STATE_FILE` | Where rooms are saved. Without it, a restart forgets them |
-| `ACCOUNTS_URL`, `ACCOUNTS_APP_ID` | Silicon Accounts, and Stream's app id there |
+| `SILICON_ACCOUNTS_BACKEND_URL` | Silicon Accounts. The issuer and signing keys are read from its `/.well-known/openid-configuration` |
+| `ACCOUNTS_APP_ID` | Stream's app id there |
 | `ACCOUNTS_APP_SECRET` | Stream's app secret (secret). Without it, every signed-in request fails |
-| `STREAM_CONTACTS_API_URL`, `STREAM_ORGANIZATIONS_API_URL` | Silicon Contacts and Silicon Organizations |
-| `STREAM_TING_API_URL` | Turns on invitations through Ting |
-| `STREAM_PUBLIC_WEB_URL` | The website, for links in invitations |
+| `SILICON_CONTACTS_BACKEND_URL`, `SILICON_ORGANIZATIONS_BACKEND_URL` | Silicon Contacts and Silicon Organizations |
+| `SILICON_TING_BACKEND_URL` | Turns on invitations through Ting |
+| `SILICON_STREAM_URL` | The website, for links in invitations |
 
 ## Where data is kept
 

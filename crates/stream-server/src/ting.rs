@@ -16,35 +16,11 @@ use tokio::sync::{Mutex, Semaphore};
 use uuid::Uuid;
 
 use crate::accounts::{Identity, LookupError};
-use crate::config::{AppSecret, Config};
+use crate::config::{AppSecret, Config, check_origin};
 use crate::http::{Failure, bearer, owned};
 use crate::hub::Hub;
 
 type Result<T> = std::result::Result<T, Failure>;
-
-pub(crate) fn check_origin(raw: &str) -> anyhow::Result<()> {
-    let url = url::Url::parse(raw)?;
-    let local = match url.host() {
-        Some(url::Host::Domain(host)) => host == "localhost",
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    };
-    anyhow::ensure!(
-        url.scheme() == "https" || (url.scheme() == "http" && local),
-        "notification URLs require HTTPS (or loopback HTTP)"
-    );
-    anyhow::ensure!(
-        url.host().is_some()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none()
-            && url.path() == "/",
-        "notification URLs must be origins without credentials, paths, queries, or fragments"
-    );
-    Ok(())
-}
 
 pub(crate) struct Ting {
     origin: String,
@@ -63,7 +39,7 @@ fn unavailable() -> Failure {
         "notifications_unavailable",
         "Stream notifications are not configured.",
     )
-    .hint("The operator must set STREAM_TING_API_URL and ACCOUNTS_APP_SECRET.")
+    .hint("The operator must set SILICON_TING_BACKEND_URL and ACCOUNTS_APP_SECRET.")
 }
 
 fn upstream() -> Failure {
@@ -77,7 +53,7 @@ fn upstream() -> Failure {
 
 impl Ting {
     pub(crate) fn new(config: &Config) -> anyhow::Result<Option<Self>> {
-        let Some(origin) = &config.ting_api_url else {
+        let Some(origin) = &config.ting_backend_url else {
             return Ok(None);
         };
         check_origin(origin)?;
@@ -90,8 +66,7 @@ impl Ting {
             app_id: config.accounts_app_id.clone(),
             secret,
             accounts: AccountsClient::builder()
-                .base_url(&config.accounts_url)
-                .allow_insecure_http(config.accounts_allow_http)
+                .base_url(config.accounts())
                 .timeout(Duration::from_secs(10))
                 .max_retries(0)
                 .build()?,
@@ -504,7 +479,7 @@ async fn publish(
     let mut notification = json!({"type":ting.type_name(),"for":recipient,"from":identity.account.uuid,
         "key":format!("stream:{}:{}:{}", identity.account.uuid, room.id(), body.request_id),
         "data":{"room_id":room.id(),"request_id":body.request_id,"message":body.message,"from_session":body.from_session},
-        "metadata":{"url":format!("{}/streams/{}",hub.config.public_web_url.trim_end_matches('/'),room.id())}});
+        "metadata":{"url":format!("{}/streams/{}",hub.config.stream_url.trim_end_matches('/'),room.id())}});
     if let Some(team) = team {
         notification["key"] = json!(format!(
             "stream:{}:{}:{}:{}",

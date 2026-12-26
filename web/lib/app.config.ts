@@ -1,4 +1,4 @@
-/** The site's fixed facts: names, the app id at Silicon Accounts, where things are. */
+/** The site's fixed facts: names and the app id at Silicon Accounts. Addresses are in lib/endpoints.ts. */
 export const appConfig = {
   appId: "silicon-stream",
   name: "Silicon Stream",
@@ -7,9 +7,4 @@ export const appConfig = {
   /** Where a signed-in visit to "/" goes. */
   home: "/streams",
   signIn: { scopes: [] as string[] },
-  links: {
-    store: "https://apps.teamofsilicons.com/apps/silicon-stream",
-    accounts: "https://accounts.teamofsilicons.com",
-    apps: "https://apps.teamofsilicons.com",
-  },
 } as const;

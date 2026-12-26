@@ -232,7 +232,8 @@ pub struct Meta {
     pub quic: QuicInfo,
     /// WebSocket path template, `/v1/rooms/{room}/ws`.
     pub ws_path: String,
-    /// Silicon Accounts URL tokens must come from.
+    /// The Silicon Accounts tokens must come from: its service address, where to sign in with
+    /// the API and refresh.
     pub accounts_url: String,
     /// Server-wide limits.
     pub limits: ServerLimits,
@@ -642,7 +643,7 @@ mod tests {
                 alpn: crate::ALPN_STR.into(),
             },
             ws_path: crate::WS_PATH.into(),
-            accounts_url: "https://accounts.teamofsilicons.com".into(),
+            accounts_url: crate::endpoints::ACCOUNTS_BACKEND_URL.into(),
             limits: ServerLimits::default(),
         };
         round_trip(
@@ -651,7 +652,7 @@ mod tests {
                 "app_id": "silicon-stream", "version": "0.1.0",
                 "quic": {"host": "localhost", "port": 8781, "alpn": "silicon-stream/1"},
                 "ws_path": "/v1/rooms/{room}/ws",
-                "accounts_url": "https://accounts.teamofsilicons.com",
+                "accounts_url": "https://backend.accounts.teamofsilicons.com",
                 "limits": {"max_frame_bytes": 1048576, "max_tracks_per_session": 32, "max_members": 256, "max_rooms_per_owner": 200}
             }),
         );

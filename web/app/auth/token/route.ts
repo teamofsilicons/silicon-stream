@@ -30,7 +30,7 @@ export async function POST(request: NextRequest) {
   if (state.kind === "unavailable") return json(state.status, errorBody(state.code, state.message, "Wait a moment and try again."));
   return json(
     200,
-    { access_token: state.session.at, expires_at: new Date(state.session.ae).toISOString(), account: state.session.acct, api_url: env.streamApiUrl },
+    { access_token: state.session.at, expires_at: new Date(state.session.ae).toISOString(), account: state.session.acct, api_url: env.streamBackendUrl },
     response => {
       if (state.rotated) writeSession(response, state.session);
     },

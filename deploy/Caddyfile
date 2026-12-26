@@ -1,4 +1,4 @@
-# Silicon Stream: HTTPS and WebSocket for api.stream.teamofsilicons.com.
+# Silicon Stream: HTTPS and WebSocket for backend.stream.teamofsilicons.com.
 # QUIC (UDP 443) belongs to stream-server, so Caddy serves HTTP/1.1 and HTTP/2 only (no HTTP/3).
 {
 	admin unix//run/silicon-stream-caddy/admin.sock
@@ -7,7 +7,7 @@
 	}
 }
 
-api.stream.teamofsilicons.com {
+backend.stream.teamofsilicons.com {
 	reverse_proxy 127.0.0.1:8780 {
 		# Frames and live responses go out as they come.
 		flush_interval -1

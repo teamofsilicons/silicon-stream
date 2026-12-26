@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use silicon_accounts_client::{AccountsClient, DevicePoll, TokenResponse};
 
-use crate::ctx::{Ctx, DEFAULT_ACCOUNTS_URL, DEFAULT_API_URL, session_matches};
+use crate::ctx::{Ctx, session_matches};
 use crate::error::{CliError, CliResult, SIGN_IN_HINT};
 use crate::output;
 use crate::session::{APP_ID, Session, accounts_client, now, revoke, rfc3339};
@@ -346,7 +346,7 @@ async fn exchange(accounts: &AccountsClient, slt: &str) -> CliResult<TokenRespon
                 );
             }
             if err.code == "unauthorized_client" || err.code == "invalid_client" {
-                err.hint = Some("Silicon Accounts doesn't let the stream app take short-lived tokens without a secret here; check that --accounts-url points at the Silicon Accounts Silicon Stream uses.".into());
+                err.hint = Some("Silicon Accounts doesn't let the stream app take short-lived tokens without a secret here; check that --accounts-backend-url points at the Silicon Accounts Silicon Stream uses.".into());
             }
             err
         })
@@ -650,28 +650,13 @@ pub async fn whoami(ctx: &Ctx) -> CliResult<()> {
 
 /// `accounts --json`: how Silicon Stream signs in. Offline: no network, nothing written,
 /// never fails.
-pub fn accounts(api_url: Option<String>, accounts_url: Option<String>) -> Value {
+pub fn accounts(api: &str, acc: &str) -> Value {
     let stored = crate::session::home()
         .ok()
         .and_then(|(dir, _)| crate::session::Store::new(dir).load().ok().flatten());
-    let pick = |flag: Option<String>, from: Option<String>, default: &str| {
-        crate::ctx::clean(flag)
-            .or(crate::ctx::clean(from))
-            .unwrap_or_else(|| default.to_owned())
-    };
-    let api = pick(
-        api_url,
-        stored.as_ref().map(|s| s.api_url.clone()),
-        DEFAULT_API_URL,
-    );
-    let acc = pick(
-        accounts_url,
-        stored.as_ref().map(|s| s.accounts_url.clone()),
-        DEFAULT_ACCOUNTS_URL,
-    );
     let signed_in = stored
         .as_ref()
-        .filter(|s| session_matches(s, &api, &acc) && !s.ended(now()))
+        .filter(|s| session_matches(s, api, acc) && !s.ended(now()))
         .map(|s| {
             json!({
                 "uuid": s.account.uuid,
@@ -770,10 +755,7 @@ mod tests {
 
     #[test]
     fn accounts_json_names_the_app() {
-        let v = accounts(
-            Some("http://127.0.0.1:8780/".into()),
-            Some("http://127.0.0.1:9989".into()),
-        );
+        let v = accounts("http://127.0.0.1:8780", "http://127.0.0.1:9989");
         assert_eq!(v["app_id"], "silicon-stream");
         assert_eq!(v["api_url"], "http://127.0.0.1:8780");
         assert_eq!(v["accounts_url"], "http://127.0.0.1:9989");

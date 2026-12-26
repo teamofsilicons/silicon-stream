@@ -7,15 +7,19 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
+use anyhow::Context;
 use clap::builder::BoolishValueParser;
 use clap::{ArgAction, Parser};
+use silicon_stream_proto::endpoints::{
+    ACCOUNTS_BACKEND_URL, CONTACTS_BACKEND_URL, ORGANIZATIONS_BACKEND_URL, STREAM_URL,
+};
 use silicon_stream_proto::{
-    APP_ID, DEFAULT_ACCOUNTS_URL, DEFAULT_LOSSY_QUEUE_BYTES, DEFAULT_LOSSY_QUEUE_FRAMES,
-    DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_MEMBERS,
-    DEFAULT_MAX_ROOMS_PER_OWNER, DEFAULT_MAX_SESSIONS_PER_ACCOUNT, DEFAULT_MAX_TRACKS_PER_SESSION,
-    DEFAULT_PUBLIC_QUIC_HOST, DEFAULT_RELIABLE_QUEUE_BYTES, HELLO_TIMEOUT, HTTP_TRACK_IDLE,
-    IDLE_TIMEOUT, JWKS_REFETCH_MIN_INTERVAL, KEEP_ALIVE_INTERVAL, MAX_FRAME_BYTES_CEILING,
-    ServerLimits, TOKEN_GRACE,
+    APP_ID, DEFAULT_LOSSY_QUEUE_BYTES, DEFAULT_LOSSY_QUEUE_FRAMES, DEFAULT_MAX_CONNECTIONS,
+    DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_MEMBERS, DEFAULT_MAX_ROOMS_PER_OWNER,
+    DEFAULT_MAX_SESSIONS_PER_ACCOUNT, DEFAULT_MAX_TRACKS_PER_SESSION, DEFAULT_PUBLIC_QUIC_HOST,
+    DEFAULT_RELIABLE_QUEUE_BYTES, HELLO_TIMEOUT, HTTP_TRACK_IDLE, IDLE_TIMEOUT,
+    JWKS_REFETCH_MIN_INTERVAL, KEEP_ALIVE_INTERVAL, MAX_FRAME_BYTES_CEILING, ServerLimits,
+    TOKEN_GRACE,
 };
 
 /// How long a QUIC listener may withhold the stream credit the server needs to open a
@@ -109,13 +113,10 @@ pub struct Config {
     #[arg(long, env = "STREAM_STATE_FILE")]
     pub state_file: Option<PathBuf>,
 
-    /// Silicon Accounts URL.
-    #[arg(long, env = "ACCOUNTS_URL", default_value = DEFAULT_ACCOUNTS_URL)]
-    pub accounts_url: String,
-
-    /// Expected token issuer (default: the Accounts URL).
-    #[arg(long, env = "ACCOUNTS_ISSUER")]
-    pub accounts_issuer: Option<String>,
+    /// Silicon Accounts' service (HTTPS, or HTTP on this machine). The issuer tokens must carry
+    /// and the keys that sign them are read from its /.well-known/openid-configuration.
+    #[arg(long, env = "SILICON_ACCOUNTS_BACKEND_URL", default_value = ACCOUNTS_BACKEND_URL)]
+    pub accounts_backend_url: String,
 
     /// The Silicon Accounts app id (the token audience).
     #[arg(long, env = "ACCOUNTS_APP_ID", default_value = APP_ID)]
@@ -125,41 +126,25 @@ pub struct Config {
     #[arg(long, env = "ACCOUNTS_APP_SECRET", hide_env_values = true)]
     pub accounts_app_secret: Option<AppSecret>,
 
-    /// Allow plain http:// Accounts URLs on hosts other than this machine.
-    #[arg(long, env = "ACCOUNTS_ALLOW_HTTP", action = ArgAction::SetTrue, value_parser = BoolishValueParser::new())]
-    pub accounts_allow_http: bool,
+    /// Enable invitations through this Silicon Ting service (HTTPS, or HTTP on this machine).
+    #[arg(long, env = "SILICON_TING_BACKEND_URL")]
+    pub ting_backend_url: Option<String>,
 
-    /// Enable invitations through this Ting API origin (HTTPS, or loopback HTTP).
-    #[arg(long, env = "STREAM_TING_API_URL")]
-    pub ting_api_url: Option<String>,
+    /// Silicon Organizations' service: work membership and teams.
+    #[arg(long, env = "SILICON_ORGANIZATIONS_BACKEND_URL", default_value = ORGANIZATIONS_BACKEND_URL)]
+    pub organizations_backend_url: String,
 
-    /// Silicon Organizations shared app-session API origin.
-    #[arg(
-        long,
-        env = "STREAM_ORGANIZATIONS_API_URL",
-        default_value = "https://organizations.teamofsilicons.com"
-    )]
-    pub organizations_api_url: String,
-
-    /// Origin of the delegated Silicon Contacts API.
-    #[arg(
-        long,
-        env = "STREAM_CONTACTS_API_URL",
-        default_value = "https://contacts.teamofsilicons.com"
-    )]
-    pub contacts_api_url: String,
+    /// Silicon Contacts' service: the signed-in account's address book.
+    #[arg(long, env = "SILICON_CONTACTS_BACKEND_URL", default_value = CONTACTS_BACKEND_URL)]
+    pub contacts_backend_url: String,
 
     /// How often an open connection checks its current Accounts authorization.
     #[arg(skip = Duration::from_secs(60))]
     pub authority_interval: Duration,
 
-    /// Public Stream website origin used in invitation links.
-    #[arg(
-        long,
-        env = "STREAM_PUBLIC_WEB_URL",
-        default_value = "https://stream.teamofsilicons.com"
-    )]
-    pub public_web_url: String,
+    /// Silicon Stream's website, where invitation links lead.
+    #[arg(long, env = "SILICON_STREAM_URL", default_value = STREAM_URL)]
+    pub stream_url: String,
 
     /// Largest frame payload, in bytes.
     #[arg(long, env = "STREAM_MAX_FRAME_BYTES", default_value_t = DEFAULT_MAX_FRAME_BYTES)]
@@ -277,16 +262,14 @@ impl Default for Config {
             dev: false,
             dev_cert_out: PathBuf::from("./stream-dev-cert.pem"),
             state_file: None,
-            accounts_url: DEFAULT_ACCOUNTS_URL.to_owned(),
-            accounts_issuer: None,
+            accounts_backend_url: ACCOUNTS_BACKEND_URL.to_owned(),
             accounts_app_id: APP_ID.to_owned(),
             accounts_app_secret: None,
-            accounts_allow_http: false,
-            ting_api_url: None,
-            organizations_api_url: "https://organizations.teamofsilicons.com".into(),
-            contacts_api_url: "https://contacts.teamofsilicons.com".into(),
+            ting_backend_url: None,
+            organizations_backend_url: ORGANIZATIONS_BACKEND_URL.to_owned(),
+            contacts_backend_url: CONTACTS_BACKEND_URL.to_owned(),
             authority_interval: Duration::from_secs(60),
-            public_web_url: "https://stream.teamofsilicons.com".to_owned(),
+            stream_url: STREAM_URL.to_owned(),
             max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
             max_members: DEFAULT_MAX_MEMBERS,
             max_rooms_per_owner: DEFAULT_MAX_ROOMS_PER_OWNER,
@@ -311,14 +294,57 @@ impl Default for Config {
     }
 }
 
+/// Tokens, app secrets and proofs travel to these addresses: HTTPS, or HTTP on this machine.
+pub(crate) fn check_private(url: &url::Url) -> anyhow::Result<()> {
+    let local = match url.host() {
+        Some(url::Host::Domain(host)) => host == "localhost",
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    anyhow::ensure!(
+        url.scheme() == "https" || (url.scheme() == "http" && local),
+        "it must use https:// (http:// only for this machine)"
+    );
+    Ok(())
+}
+
+/// An address that is only `https://host[:port]`.
+pub(crate) fn check_origin(raw: &str) -> anyhow::Result<()> {
+    let url = url::Url::parse(raw)?;
+    check_private(&url)?;
+    anyhow::ensure!(
+        url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.path() == "/",
+        "it must be an origin without credentials, path, query or fragment"
+    );
+    Ok(())
+}
+
 impl Config {
     /// Checks the values that clap cannot: TLS source, limits.
     pub fn validate(&self) -> anyhow::Result<()> {
-        crate::ting::check_origin(&self.public_web_url)?;
-        crate::ting::check_origin(&self.contacts_api_url)?;
-        crate::ting::check_origin(&self.organizations_api_url)?;
-        if let Some(url) = &self.ting_api_url {
-            crate::ting::check_origin(url)?;
+        for (name, url) in [
+            ("SILICON_STREAM_URL", Some(&self.stream_url)),
+            (
+                "SILICON_CONTACTS_BACKEND_URL",
+                Some(&self.contacts_backend_url),
+            ),
+            (
+                "SILICON_ORGANIZATIONS_BACKEND_URL",
+                Some(&self.organizations_backend_url),
+            ),
+            ("SILICON_TING_BACKEND_URL", self.ting_backend_url.as_ref()),
+        ] {
+            if let Some(url) = url {
+                check_origin(url).with_context(|| format!("{name} is {url:?}"))?;
+            }
+        }
+        if self.ting_backend_url.is_some() {
             anyhow::ensure!(
                 self.accounts_app_secret.is_some(),
                 "Ting requires ACCOUNTS_APP_SECRET"
@@ -372,14 +398,9 @@ impl Config {
         Ok(())
     }
 
-    /// The issuer tokens must carry, without a trailing slash.
-    pub fn issuer(&self) -> String {
-        self.accounts_issuer
-            .as_deref()
-            .unwrap_or(&self.accounts_url)
-            .trim()
-            .trim_end_matches('/')
-            .to_owned()
+    /// Silicon Accounts' service address, without a trailing slash.
+    pub fn accounts(&self) -> &str {
+        self.accounts_backend_url.trim().trim_end_matches('/')
     }
 
     /// The limits advertised in `GET /v1/meta`.
@@ -457,7 +478,60 @@ mod tests {
             (caps.max_sessions_per_account, caps.max_connections),
             (3, 7)
         );
-        assert_eq!(d.issuer(), DEFAULT_ACCOUNTS_URL);
+    }
+
+    #[test]
+    fn services_are_called_at_their_backend_addresses() {
+        let d = Config::try_parse_from(["stream-server"]).unwrap();
+        for (url, app) in [
+            (&d.accounts_backend_url, "accounts"),
+            (&d.contacts_backend_url, "contacts"),
+            (&d.organizations_backend_url, "organizations"),
+        ] {
+            assert_eq!(url, &format!("https://backend.{app}.teamofsilicons.com"));
+        }
+        assert_eq!(d.stream_url, "https://stream.teamofsilicons.com");
+        assert_eq!(d.ting_backend_url, None);
+        // Every one of them can be named on the command line.
+        let own = Config::try_parse_from([
+            "stream-server",
+            "--accounts-backend-url",
+            "https://accounts-api.example/",
+            "--contacts-backend-url",
+            "https://contacts.example",
+            "--organizations-backend-url",
+            "https://organizations.example",
+            "--ting-backend-url",
+            "https://ting.example",
+            "--stream-url",
+            "https://stream.example",
+        ])
+        .unwrap();
+        assert_eq!(own.accounts(), "https://accounts-api.example");
+        assert_eq!(own.contacts_backend_url, "https://contacts.example");
+        assert_eq!(
+            own.organizations_backend_url,
+            "https://organizations.example"
+        );
+        assert_eq!(
+            own.ting_backend_url.as_deref(),
+            Some("https://ting.example")
+        );
+        assert_eq!(own.stream_url, "https://stream.example");
+        // Proofs and tokens travel there: never over plain http to another machine.
+        for bad in [
+            "http://contacts.example",
+            "https://contacts.example/v1",
+            "https://u:p@contacts.example",
+        ] {
+            let c = Config {
+                dev: true,
+                contacts_backend_url: bad.into(),
+                ..Config::default()
+            };
+            let e = format!("{:#}", c.validate().unwrap_err());
+            assert!(e.contains("SILICON_CONTACTS_BACKEND_URL"), "{e}");
+        }
     }
 
     #[test]
@@ -476,7 +550,5 @@ mod tests {
         assert!(c.validate().is_err());
         c.max_sessions_per_account = 1;
         c.validate().unwrap();
-        c.accounts_issuer = Some("https://a.example/".into());
-        assert_eq!(c.issuer(), "https://a.example");
     }
 }

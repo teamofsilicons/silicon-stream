@@ -1,5 +1,5 @@
 [Unit]
-Description=Copy Caddy's certificate for api.stream.teamofsilicons.com to Silicon Stream
+Description=Copy Caddy's certificate for backend.stream.teamofsilicons.com to Silicon Stream
 After=silicon-stream-caddy.service
 
 [Service]

@@ -58,9 +58,9 @@ impl Hub {
         meta: Meta,
         ting: Option<crate::ting::Ting>,
     ) -> anyhow::Result<Self> {
-        let contacts = crate::contacts::Contacts::new(&config.contacts_api_url)?;
+        let contacts = crate::contacts::Contacts::new(&config.contacts_backend_url)?;
         let organizations = crate::organizations::Organizations::new(
-            &config.organizations_api_url,
+            &config.organizations_backend_url,
             &config.accounts_app_id,
         )?;
         let sessions = Arc::new(AccountSessions::new(config.max_sessions_per_account));

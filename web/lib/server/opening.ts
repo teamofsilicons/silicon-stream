@@ -16,7 +16,7 @@ export async function opening(): Promise<{ account: SessionAccount; rooms: Room[
   if (!session) return null;
   let rooms: Room[] | null = null;
   try {
-    const response = await fetch(`${serverEnv().streamApiUrl}/v1/rooms?include=shared`, {
+    const response = await fetch(`${serverEnv().streamBackendUrl}/v1/rooms?include=shared`, {
       headers: { Authorization: `Bearer ${session.at}`, Accept: "application/json" },
       cache: "no-store",
       signal: AbortSignal.timeout(PATIENCE_MS),

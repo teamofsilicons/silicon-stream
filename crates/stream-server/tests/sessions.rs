@@ -30,7 +30,6 @@ async fn public_room(t: &TestServer) -> Uuid {
 async fn hello_failures_are_kicks() {
     let t = TestServer::start().await;
     let private = t.create_room(&ALICE, json!({})).await.id;
-    let url = t.accounts.url.clone();
     let cases = [
         (
             "garbage token",
@@ -40,13 +39,14 @@ async fn hello_failures_are_kicks() {
         ),
         (
             "expired",
-            t.accounts.mint(&ALICE, "silicon-stream", -120, &url, "k1"),
+            t.accounts
+                .mint(&ALICE, "silicon-stream", -120, ISSUER, "k1"),
             private,
             KickReason::Unauthorized,
         ),
         (
             "wrong aud",
-            t.accounts.mint(&ALICE, "calc", 600, &url, "k1"),
+            t.accounts.mint(&ALICE, "calc", 600, ISSUER, "k1"),
             private,
             KickReason::Unauthorized,
         ),
@@ -488,7 +488,6 @@ async fn delete_kicks_everyone() {
 async fn reauth_ping_and_token_expiry() {
     let t = TestServer::start_with(|c| c.token_grace = Duration::from_millis(500)).await;
     let room = public_room(&t).await;
-    let url = t.accounts.url.clone();
 
     let mut bob = t.quic(&BOB, room).await;
     bob.send_msg(&ClientMsg::Ping { n: 42 }).await;
@@ -543,10 +542,10 @@ async fn reauth_ping_and_token_expiry() {
     );
 
     // A token that expires: kicked after exp + grace, unless reauthed.
-    let short = t.accounts.mint(&CAROL, "silicon-stream", 1, &url, "k1");
+    let short = t.accounts.mint(&CAROL, "silicon-stream", 1, ISSUER, "k1");
     let mut carol = t.quic_hello(&short, room, true).await;
     carol.welcome();
-    let renewed = t.accounts.mint(&MALLORY, "silicon-stream", 1, &url, "k1");
+    let renewed = t.accounts.mint(&MALLORY, "silicon-stream", 1, ISSUER, "k1");
     let mut mallory = t.quic_hello(&renewed, room, true).await;
     mallory.welcome();
     mallory

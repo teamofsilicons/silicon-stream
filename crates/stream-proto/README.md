@@ -29,7 +29,8 @@ A live session has two kinds of traffic:
 | `src/invitations.rs` | Invitations sent through Ting |
 | `src/validate.rs` | Checks for names, content types, rule sizes and account ids |
 | `src/error.rs` | The error codes used on the wire |
-| `src/consts.rs` | Version, default ports, limits, timeouts and addresses |
+| `src/consts.rs` | Version, default ports, limits and timeouts |
+| `src/endpoints.rs` | Every default address the Rust programs use |
 
 ## Run and test
 
@@ -44,8 +45,9 @@ Change the protocol here and the document in the same commit, or that test fails
 
 ## Settings and addresses
 
-It reads no settings. `src/consts.rs` holds the default addresses of Stream (`DEFAULT_API_URL`) and
-Silicon Accounts (`DEFAULT_ACCOUNTS_URL`), which the package and the CLI start from.
+It reads no settings. `src/endpoints.rs` holds the default addresses of Stream, Accounts, Contacts and
+Organizations. The server, the package and the CLI start from them, and nothing else spells one out. The
+website has its own list in `web/lib/endpoints.ts`.
 
 ## Where data is kept
 

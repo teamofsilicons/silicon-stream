@@ -3,7 +3,7 @@
 //! A fake Accounts serves the JWKS at `/.well-known/jwks.json`.
 //!
 //! Note: `AppClient::verify_access_token_locally` checks signature, `exp` and `aud` only; to
-//! also check `iss` (DESIGN §3, `ACCOUNTS_ISSUER`) call `verify_access_token` with
+//! also check `iss` (DESIGN §3, the issuer Accounts publishes) call `verify_access_token` with
 //! `VerifyOptions::for_app("silicon-stream").with_issuer(..)`, as below.
 
 // Helper functions in integration tests are not covered by clippy.toml's allow-unwrap-in-tests.

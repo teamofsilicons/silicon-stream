@@ -78,6 +78,9 @@ struct Inner {
     log: Mutex<Log>,
 }
 
+/// The issuer the fake names. As in production it is not the address programs call.
+const ISSUER: &str = "https://accounts.example";
+
 #[derive(Clone)]
 pub struct FakeAccounts {
     pub url: String,
@@ -171,11 +174,10 @@ fn now() -> i64 {
 
 fn mint(inner: &Inner, user: &User, exp_in: i64) -> String {
     let now = now();
-    let iss = inner.url.lock().unwrap().clone();
     // A jti, so two tokens minted in the same second differ (Ed25519 is deterministic).
     let jti = inner.counter.fetch_add(1, Ordering::Relaxed);
     let claims = json!({
-        "iss": iss, "sub": user.uuid, "aud": "silicon-stream", "exp": now + exp_in,
+        "iss": ISSUER, "sub": user.uuid, "aud": "silicon-stream", "exp": now + exp_in,
         "iat": now, "nbf": now - 5, "kind": user.kind, "id": user.id, "jti": jti.to_string(),
         "mid": format!("silicon-stream:{}", user.uuid), "fid": "f1",
     });
@@ -216,6 +218,15 @@ fn router(state: Arc<Inner>) -> Router {
                     .and_then(|p| serde_json::from_slice(&p).ok()).unwrap_or(Value::Null);
                 Json(json!({"active": claims["sub"].is_string(), "sub":claims["sub"], "client_id":claims["aud"], "token_type":"access_token"}))
             }))
+            .route(
+            "/.well-known/openid-configuration",
+            get(|State(s): State<Arc<Inner>>| async move {
+                let me = s.url.lock().unwrap().clone();
+                Json(json!({"issuer": ISSUER, "authorization_endpoint": format!("{ISSUER}/authorize"),
+                            "token_endpoint": format!("{me}/v1/oauth/token"),
+                            "jwks_uri": format!("{me}/.well-known/jwks.json")}))
+            }),
+        )
             .route(
             "/.well-known/jwks.json",
             get(|State(s): State<Arc<Inner>>| async move { Json(s.jwks.clone()) }),
@@ -441,8 +452,8 @@ pub fn cli(home: &Path, api_url: &str, accounts_url: &str) -> assert_cmd::Comman
     cmd.env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("SILICON_HOME", home)
-        .env("STREAM_API_URL", api_url)
-        .env("ACCOUNTS_URL", accounts_url)
+        .env("SILICON_STREAM_BACKEND_URL", api_url)
+        .env("SILICON_ACCOUNTS_BACKEND_URL", accounts_url)
         .timeout(std::time::Duration::from_secs(60));
     cmd
 }

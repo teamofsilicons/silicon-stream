@@ -4,25 +4,34 @@
  *
  *   APP_ID            this app's Silicon Accounts app_id                       [default: stream]
  *   APP_SECRET        the app secret (sa_app_…). Server only: code exchange, refresh and revoke send it (HTTP Basic)
- *   ACCOUNTS_URL      the public origin of Silicon Accounts (https://accounts.teamofsilicons.com)
- *   ACCOUNTS_API_URL  the Accounts API, server to server                       [default: ACCOUNTS_URL]
- *   STREAM_API_URL    Silicon Stream's API, as browsers reach it (https://api.stream.teamofsilicons.com). Pages call it
- *                     and open WebSockets to it directly, with the access token /auth/token hands them
  *   SESSION_SECRET    at least 32 bytes of randomness; seals the session cookies (openssl rand -base64 48)
- *   PUBLIC_URL        this site's origin; the redirect URI registered at Accounts is exactly {PUBLIC_URL}/auth/callback
  *   EXTRA_ORIGINS     optional, comma separated: more origins allowed to send state-changing requests (CSRF guard)
+ *
+ * Addresses (the defaults are in lib/endpoints.ts):
+ *
+ *   SILICON_STREAM_URL            this site's own origin, no default; the redirect URI registered at Accounts is
+ *                                 exactly {SILICON_STREAM_URL}/auth/callback
+ *   SILICON_STREAM_BACKEND_URL    Silicon Stream's service, as browsers reach it. Pages call it and open WebSockets to
+ *                                 it directly, with the access token /auth/token hands them
+ *   SILICON_ACCOUNTS_BACKEND_URL  Silicon Accounts' service, which this server calls
+ *   SILICON_ACCOUNTS_URL          Silicon Accounts' pages; without it, another Accounts service is asked for them
+ *   SILICON_APPS_URL              Silicon Apps' pages
  *
  * Adapted from Silicon Write's web (lib/server/env.ts). Framework-free, so tests use it directly.
  */
 import { appConfig } from "../app.config";
+import { ACCOUNTS_BACKEND_URL, ACCOUNTS_URL, APPS_URL, STREAM_BACKEND_URL, STREAM_URL } from "../endpoints";
 
 export interface ServerEnv {
   appId: string;
   appSecret: string;
-  accountsUrl: string;
-  accountsApiUrl: string;
-  streamApiUrl: string;
+  /** Null: ask the service (lib/server/accounts.ts). */
+  accountsUrl: string | null;
+  accountsBackendUrl: string;
+  streamBackendUrl: string;
+  appsUrl: string;
   sessionSecret: string;
+  /** This site's own origin. */
   publicUrl: string;
   extraOrigins: string[];
   production: boolean;
@@ -42,7 +51,7 @@ export class EnvError extends Error {
 }
 
 export const APP_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{1,39}$/;
-const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+export const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 type Source = Record<string, string | undefined>;
 
@@ -51,7 +60,7 @@ function value(source: Source, name: string): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
-function url(name: string, raw: string, kind: "origin" | "base", production: boolean, problems: string[], example: string): string | null {
+function url(name: string, raw: string, httpsOnly: boolean, problems: string[], example: string): string | null {
   let parsed: URL;
   try {
     parsed = new URL(raw);
@@ -67,15 +76,15 @@ function url(name: string, raw: string, kind: "origin" | "base", production: boo
     problems.push(`${name} is "${raw}"; it must not carry credentials, a query or a #fragment.`);
     return null;
   }
-  if (kind === "origin" && parsed.pathname !== "/") {
+  if (parsed.pathname !== "/") {
     problems.push(`${name} is "${raw}"; it must be an origin alone (scheme://host[:port]), like ${example}.`);
     return null;
   }
-  if (production && parsed.protocol === "http:" && !LOOPBACK.has(parsed.hostname)) {
-    problems.push(`${name} is "${raw}"; in production it must use https:// (plain http is only for localhost).`);
+  if (httpsOnly && parsed.protocol === "http:" && !LOOPBACK.has(parsed.hostname)) {
+    problems.push(`${name} is "${raw}"; it must use https:// (plain http is only for localhost).`);
     return null;
   }
-  return kind === "origin" ? parsed.origin : `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
+  return parsed.origin;
 }
 
 function origins(name: string, raw: string | undefined, problems: string[]): string[] {
@@ -105,37 +114,35 @@ export function readEnv(source: Source = process.env): ServerEnv {
   if (!appSecret) problems.push(`APP_SECRET is not set. It is the app secret of "${appId}" (sa_app_…); set it on the server only.`);
   else if (!appSecret.startsWith("sa_app_")) problems.push(`APP_SECRET does not look like a Silicon Accounts app secret: those start with "sa_app_".`);
 
-  const accountsRaw = value(source, "ACCOUNTS_URL");
-  const accountsUrl = accountsRaw
-    ? url("ACCOUNTS_URL", accountsRaw, "origin", production, problems, "https://accounts.teamofsilicons.com")
-    : (problems.push("ACCOUNTS_URL is not set. Set it to https://accounts.teamofsilicons.com (a local stack: http://localhost:8689)."), null);
-
-  const accountsApiRaw = value(source, "ACCOUNTS_API_URL");
-  const accountsApiUrl = accountsApiRaw ? url("ACCOUNTS_API_URL", accountsApiRaw, "base", production, problems, "http://127.0.0.1:8688") : accountsUrl;
-
-  const streamRaw = value(source, "STREAM_API_URL");
-  const streamApiUrl = streamRaw
-    ? url("STREAM_API_URL", streamRaw, "origin", production, problems, "https://api.stream.teamofsilicons.com")
-    : (problems.push("STREAM_API_URL is not set. Set it to Silicon Stream's API as browsers reach it: https://api.stream.teamofsilicons.com (a local server: http://127.0.0.1:8780)."), null);
+  /** An address with a default. Tokens and the app secret travel to services: https, or http on this machine. */
+  const address = (name: string, fallback: string) => url(name, value(source, name) ?? fallback, true, problems, fallback);
+  const accountsBackendUrl = address("SILICON_ACCOUNTS_BACKEND_URL", ACCOUNTS_BACKEND_URL);
+  const streamBackendUrl = address("SILICON_STREAM_BACKEND_URL", STREAM_BACKEND_URL);
+  const appsUrl = address("SILICON_APPS_URL", APPS_URL);
+  // The default pages belong to the default service only.
+  const accountsUrl = value(source, "SILICON_ACCOUNTS_URL") || accountsBackendUrl === ACCOUNTS_BACKEND_URL ? address("SILICON_ACCOUNTS_URL", ACCOUNTS_URL) : null;
 
   const sessionSecret = value(source, "SESSION_SECRET");
   if (!sessionSecret) problems.push("SESSION_SECRET is not set. It seals the session cookies: at least 32 random bytes (openssl rand -base64 48).");
   else if (Buffer.byteLength(sessionSecret, "utf8") < 32) problems.push("SESSION_SECRET is shorter than 32 bytes. Generate one with: openssl rand -base64 48");
 
-  const publicRaw = value(source, "PUBLIC_URL");
+  const publicRaw = value(source, "SILICON_STREAM_URL");
   const publicUrl = publicRaw
-    ? url("PUBLIC_URL", publicRaw, "origin", production, problems, "https://stream.teamofsilicons.com")
-    : (problems.push("PUBLIC_URL is not set. Set it to this site's own origin; Silicon Accounts sends sign-ins back to {PUBLIC_URL}/auth/callback."), null);
+    ? url("SILICON_STREAM_URL", publicRaw, production, problems, STREAM_URL)
+    : (problems.push("SILICON_STREAM_URL is not set. Set it to this site's own origin; Silicon Accounts sends sign-ins back to {SILICON_STREAM_URL}/auth/callback."), null);
 
   const extraOrigins = origins("EXTRA_ORIGINS", value(source, "EXTRA_ORIGINS"), problems);
 
-  if (problems.length || !appSecret || !accountsUrl || !accountsApiUrl || !streamApiUrl || !sessionSecret || !publicUrl) {
+  if (problems.length || !appSecret || !accountsBackendUrl || !streamBackendUrl || !appsUrl || !sessionSecret || !publicUrl) {
     throw new EnvError(problems.length ? problems : ["The environment could not be read."]);
   }
-  return { appId, appSecret, accountsUrl, accountsApiUrl, streamApiUrl, sessionSecret, publicUrl, extraOrigins, production };
+  return { appId, appSecret, accountsUrl, accountsBackendUrl, streamBackendUrl, appsUrl, sessionSecret, publicUrl, extraOrigins, production };
 }
 
-const KEYS = ["NODE_ENV", "APP_ID", "APP_SECRET", "ACCOUNTS_URL", "ACCOUNTS_API_URL", "STREAM_API_URL", "SESSION_SECRET", "PUBLIC_URL", "EXTRA_ORIGINS"];
+const KEYS = [
+  "NODE_ENV", "APP_ID", "APP_SECRET", "SESSION_SECRET", "EXTRA_ORIGINS",
+  "SILICON_STREAM_URL", "SILICON_STREAM_BACKEND_URL", "SILICON_ACCOUNTS_URL", "SILICON_ACCOUNTS_BACKEND_URL", "SILICON_APPS_URL",
+];
 let cached: { fingerprint: string; env: ServerEnv } | null = null;
 
 /** The checked settings (cached until the environment changes). Throws EnvError like readEnv. */

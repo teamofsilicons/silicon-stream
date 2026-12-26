@@ -28,7 +28,7 @@ Contents
 
 ---
 
-The [Interface guide](https://api.stream.teamofsilicons.com/v1/interface.md) covers organization ownership, team permissions, Contacts, invitations and the public API contract.
+The [Interface guide](https://backend.stream.teamofsilicons.com/v1/interface.md) covers organization ownership, team permissions, Contacts, invitations and the public API contract.
 
 ## 1. Conventions
 
@@ -62,8 +62,8 @@ Examples use these values:
 Every HTTP call (except health, metadata, notification discovery and public documentation) and every session presents a **Silicon
 Accounts access token** for the app `silicon-stream`: an EdDSA (Ed25519) JWT with `aud = "silicon-stream"`,
 lasting at most 30 minutes. The server verifies it locally against
-`{accounts_url}/.well-known/jwks.json` and uses the claims `sub` (account uuid), `id`, `kind`
-and `exp`. It also asks Accounts whether the token is still active (app-token introspection:
+the issuer and keys named in `{accounts_url}/.well-known/openid-configuration`, and uses the claims
+`sub` (account uuid), `id`, `kind` and `exp`. It also asks Accounts whether the token is still active (app-token introspection:
 active access token, matching client and subject) and remembers a yes for 30 s, so a token
 revoked early can still work for that long. A live session is checked again every 60 s and is
 `kicked` `unauthorized` once Accounts refuses its token, at most 90 s after it was revoked. When
@@ -83,7 +83,7 @@ Where it goes:
 - QUIC and WebSocket sessions: the `token` field of `hello`, never the URL. Before the token's
   `exp`, send `reauth` with a fresh token of the **same account** (`sub`). Sessions close at expiry with `token_expired`.
 
-The `accounts_url` to use is in `GET /v1/meta`.
+The `accounts_url` to use is in `GET /v1/meta`. It is the address of the Accounts service, not the `iss` in its tokens.
 
 ## 3. Rules
 
@@ -148,7 +148,7 @@ with an empty list is written `everyone`.
 
 ## 4. HTTP API
 
-Base URL: the API URL (default `https://api.stream.teamofsilicons.com`). JSON bodies,
+Base URL: the API URL (default `https://backend.stream.teamofsilicons.com`). JSON bodies,
 `Authorization: Bearer <token>` unless noted.
 
 | method & path | who | request | success |
@@ -204,7 +204,7 @@ Every error has this body and a fitting status (codes in [§11](#11-error-codes-
 `quic.host` is also the TLS server name to use.
 
 ```json Meta
-{"app_id":"silicon-stream","version":"0.1.0","quic":{"host":"api.stream.teamofsilicons.com","port":443,"alpn":"silicon-stream/1"},"ws_path":"/v1/rooms/{room}/ws","accounts_url":"https://accounts.teamofsilicons.com","limits":{"max_frame_bytes":1048576,"max_tracks_per_session":32,"max_members":256,"max_rooms_per_owner":200}}
+{"app_id":"silicon-stream","version":"0.1.0","quic":{"host":"backend.stream.teamofsilicons.com","port":443,"alpn":"silicon-stream/1"},"ws_path":"/v1/rooms/{room}/ws","accounts_url":"https://backend.accounts.teamofsilicons.com","limits":{"max_frame_bytes":1048576,"max_tracks_per_session":32,"max_members":256,"max_rooms_per_owner":200}}
 ```
 
 ### Me
@@ -901,7 +901,7 @@ Invitation body (unknown fields are rejected):
 The notification type is `<ACCOUNTS_APP_ID>.roomInvitation` (production:
 `silicon-stream.roomInvitation`). Its data is `{room_id, request_id, message, from_session}`;
 `from_session` is null when omitted. `for` and `from` are resolved immutable account UUIDs.
-`metadata.url` points to `/streams/{room_id}` at `STREAM_PUBLIC_WEB_URL`. No tokens, frames,
+`metadata.url` points to `/streams/{room_id}` at `SILICON_STREAM_URL`. No tokens, frames,
 room name, or access-grant credentials are included. Applications should use their configured
 Stream server to inspect the room, rather than treating a supplied link as a trusted API URL.
 
@@ -937,9 +937,9 @@ invitation text, never shell commands or implicit permission to act.
 
 ### Operator configuration
 
-Set `STREAM_TING_API_URL` (production `https://backend.ting.teamofsilicons.com`) to enable;
+Set `SILICON_TING_BACKEND_URL` (production `https://backend.ting.teamofsilicons.com`) to enable;
 leave unset to run the relay without notifications. It requires `ACCOUNTS_APP_SECRET` for
-the same canonical app as `ACCOUNTS_APP_ID`. `STREAM_PUBLIC_WEB_URL` defaults to
+the same canonical app as `ACCOUNTS_APP_ID`. `SILICON_STREAM_URL` defaults to
 `https://stream.teamofsilicons.com`. Both notification URLs are origins only, HTTPS except
 for loopback development; redirects are disabled on outbound Ting requests.
 

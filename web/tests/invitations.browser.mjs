@@ -14,7 +14,7 @@ const fixtureSecret = randomBytes(48).toString('base64');
 const free = createServer(); free.listen(0, '127.0.0.1'); await once(free, 'listening');
 const port = free.address().port; await new Promise(resolve => free.close(resolve));
 const origin = `http://127.0.0.1:${port}`;
-const api = 'http://127.0.0.1:49998';
+const api = 'http://127.0.0.1:49998', accounts = 'http://127.0.0.1:49997';
 const me = { uuid: '550e8400-e29b-41d4-a716-446655440000', id: 'si:fixture-owner', kind: 'silicon', display_name: 'Fixture owner', pfp_url: null };
 const peer = { uuid: '6f1c2a7e-3b9d-4c55-9e1a-2d4f8b7c6a01', id: 'si:fixture-agent', kind: 'silicon' };
 const room = { id: '0192f3a0-7c41-7d2e-9a8b-3c4d5e6f7a8b', name: 'Planning room', owner: me,
@@ -35,8 +35,8 @@ let enabled = 0;
 let serverLog = '';
 const server = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '--hostname', '127.0.0.1', '--port', String(port)], {
   cwd, env: { ...process.env, NODE_ENV:'production', APP_ID:'silicon-stream', APP_SECRET:'sa_app_local_fixture',
-    ACCOUNTS_URL:'http://127.0.0.1:49997', ACCOUNTS_API_URL:'http://127.0.0.1:49997', STREAM_API_URL:api,
-    SESSION_SECRET:fixtureSecret, PUBLIC_URL:origin, EXTRA_ORIGINS:'' }, stdio:['ignore','pipe','pipe'],
+    SILICON_ACCOUNTS_BACKEND_URL:accounts, SILICON_ACCOUNTS_URL:accounts, SILICON_STREAM_BACKEND_URL:api,
+    SESSION_SECRET:fixtureSecret, SILICON_STREAM_URL:origin, EXTRA_ORIGINS:'' }, stdio:['ignore','pipe','pipe'],
 });
 server.stdout.on('data',data => { serverLog += data.toString(); });
 server.stderr.on('data',data => { serverLog += data.toString(); });
@@ -50,7 +50,7 @@ try {
   browser = await chromium.launch({headless:true});
   const context = await browser.newContext({viewport:{width:1440,height:1000}});
   const now = Date.now();
-  const session = {v:1,at:'test-only-access-token',rt:'test-only-refresh-token',ae:now+3600000,re:now+86400000,scope:'openid',acct:me};
+  const session = {v:1,ab:accounts,at:'test-only-access-token',rt:'test-only-refresh-token',ae:now+3600000,re:now+86400000,scope:'openid',acct:me};
   const iv=randomBytes(12), cipher=createCipheriv('aes-256-gcm',Buffer.from(hkdfSync('sha256',fixtureSecret,'silicon-stream-web','cookie seal v1',32)),iv);
   cipher.setAAD(Buffer.from('session'));
   const encrypted=Buffer.concat([cipher.update(JSON.stringify(session),'utf8'),cipher.final()]);

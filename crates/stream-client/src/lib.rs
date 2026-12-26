@@ -26,7 +26,7 @@
 //!
 //! # async fn demo(token: String, new_token: String, pem: Vec<u8>) -> Result<(), silicon_stream::Error> {
 //! let client = StreamClient::builder()
-//!     .api_url("https://api.stream.teamofsilicons.com")
+//!     .api_url("https://backend.stream.teamofsilicons.com")
 //!     .access_token(token)    // kept secret: never in Debug output or logs
 //!     .ca_cert_pem(pem)       // optional, for development certificates
 //!     .build()?;
