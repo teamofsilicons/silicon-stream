@@ -337,7 +337,7 @@ pub struct TestServer {
     pub quic: SocketAddr,
     pub cert_pem: String,
     pub dir: tempfile::TempDir,
-    http: reqwest::Client,
+    pub http: reqwest::Client,
 }
 
 pub fn test_config(accounts_url: &str, dir: &std::path::Path) -> Config {
