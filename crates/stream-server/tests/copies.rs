@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use axum::http::StatusCode;
 use common::*;
 use reqwest::Method;
-use serde_json::{Value, json};
+use serde_json::json;
 use silicon_stream_proto::{
     KickReason, Mode, Room, RoomList, RoomLive, ServerMsg, UniHeader, codes, read_record,
     write_record,
@@ -437,18 +437,17 @@ async fn the_marks_between_copies_mean_nothing_from_outside() {
     ];
     for t in [&two.a, &two.b] {
         for mark in &marks {
-            // Without a token it does not help, and with one the answer is the usual one.
-            let asked = http.get(format!("{}{path}", t.base));
-            let refused = asked.header("silicon-stream-copy", mark).send().await;
-            assert_eq!(refused.unwrap().status().as_u16(), 401);
-            let asked = http
-                .get(format!("{}{path}", t.base))
-                .bearer_auth(t.token(&BOB));
-            let usual = asked.header("silicon-stream-copy", mark).send().await;
-            let usual = usual.unwrap();
-            assert_eq!(usual.status().as_u16(), 200);
-            let usual: Value = usual.json().await.unwrap();
-            assert_eq!(usual["live"]["members"].as_array().unwrap().len(), 1);
+            // Whoever claims to be a copy without a valid proof is refused, also with a token.
+            for token in ["", &t.token(&BOB), &t.token(&ALICE)] {
+                for path in [&path, "/v1/me"] {
+                    let asked = http.get(format!("{}{path}", t.base)).bearer_auth(token);
+                    let answer = asked.header("silicon-stream-copy", mark).send().await;
+                    let answer = answer.unwrap();
+                    assert_eq!(answer.status().as_u16(), 403, "{mark:?} {path}");
+                    let body = answer.text().await.unwrap();
+                    assert!(!body.contains("open") && !body.contains("c:bob"), "{body}");
+                }
+            }
         }
         // Nothing about it is offered to clients.
         let (_, meta) = t.api(Method::GET, "/v1/meta", None, None).await;
