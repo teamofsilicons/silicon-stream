@@ -16,6 +16,7 @@ The server is built to run as several copies at once, but that is not switched o
 | `two-copies.sh` | Does the work for `test.sh`, and also tests two copies |
 | `two_copies.rs`, `two_copies/`, `test.Dockerfile` | The test's own program, its list of parts and its image |
 | `check-settings.py` | Checks that `.env.example` has every setting |
+| `backend-changed.sh` | Tells GitHub whether a change needs the Rust tests at all |
 
 ## How it works
 
@@ -54,6 +55,12 @@ What is missing before Stream may run as two copies:
 
 A stopping copy waits for running streams only while another copy is there that can take the room. A copy that is alone stops at once: waiting would
 only make everybody's break longer.
+
+## What GitHub does
+
+For every pull request and every merge to `main`, GitHub builds the image and runs `test.sh` with it (`.github/workflows/backend.yml`), and it runs the
+Rust tests if something in the backend changed (`.github/workflows/pod.yml`). A merge to `main` brings the tested image live only when the variable
+`SILICON_DEPLOYS` is `on`: before that, nothing is uploaded and nothing goes live.
 
 ## Run the test on your computer
 

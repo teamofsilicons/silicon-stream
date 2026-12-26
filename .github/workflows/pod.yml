@@ -1,17 +1,23 @@
-# Checks the server for a pod: builds the image, tests the server and the client, and tests the finished image,
-# first one copy of it and then two against each other. It holds no secret, uploads no image and deploys nothing.
+# The Rust tests before a change to the backend gets into `main`. The finished image is built and tested by backend.yml.
+# This one holds no secret, uploads no image and deploys nothing.
+#
+# The Rust tests start for every pull request, without a `paths` filter: `main` can require them, and a pull request
+# waits forever for a required check that never comes. When nothing in the backend changed, they are done at once.
 name: pod
 
 on:
+  pull_request:
   push:
-    branches: [next/pods]
+    # next/pods is where Stream for pods is built. Remove it in this file when that branch is merged.
+    branches: [main, next/pods]
 
 permissions:
   contents: read
 
-# A new push cancels the run of the one before.
+# A new push cancels the run of the one before. Runs on `main` always finish: each one only tests what came with its
+# own push.
 concurrency:
-  group: pod-${{ github.ref }}
+  group: pod-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -20,11 +26,13 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  pod:
-    name: Pod
+  code:
+    name: Rust tests and lint
+    # A push to next/pods is tested already, so its own pull request is not tested a second time.
+    if: ${{ github.head_ref != 'next/pods' || github.event.pull_request.head.repo.full_name != github.repository }}
     # ARM Linux, like the machines the pods run on.
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 75
+    timeout-minutes: 45
     services:
       postgres:
         image: postgres:18-alpine
@@ -36,17 +44,32 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Did anything in the backend change?
+        id: look
+        shell: bash
+        env:
+          # A pull request is tested when it changes something in `main`, and `main` when a push brought something.
+          # next/pods is always tested: a change of text there may have cancelled the run of the change before.
+          OLD: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.ref == 'refs/heads/main' && github.event.before || '' }}
+        run: bash deploy/pods/backend-changed.sh "$OLD" HEAD | tee -a "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+        if: ${{ steps.look.outputs.changed == 'yes' }}
         with:
           toolchain: "1.101"
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ steps.look.outputs.changed == 'yes' }}
+        with:
+          # A pull request uses what `main` saved and saves nothing itself.
+          save-if: ${{ github.event_name == 'push' }}
 
-      # From here on every step runs, also after one that failed: one run shows everything that is wrong.
+      # From here on every step runs, also after one that failed: one run shows everything that is wrong. (Nothing
+      # runs if the backend is as before.)
       # Each one keeps its output in a file too, for the last steps. (`shell: bash` also fails when what is before
       # `tee` fails.)
       - name: Server tests, with Postgres
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.look.outputs.changed == 'yes' }}
         shell: bash
         env:
           # A made-up database on this machine only. Without it the tests that need Postgres skip themselves.
@@ -56,7 +79,7 @@ jobs:
           cargo test --locked -p silicon-stream-server --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/1-server-tests.log"
 
       - name: Client tests, with the real server
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.look.outputs.changed == 'yes' }}
         shell: bash
         env:
           # Named here, so that the end-to-end tests fail if the server is missing. They would skip themselves.
@@ -66,7 +89,7 @@ jobs:
           cargo test --locked -p silicon-stream-cli --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/3-client-tests.log"
 
       - name: Every setting is in .env.example
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.look.outputs.changed == 'yes' }}
         shell: bash
         run: |
           cargo run --quiet --locked -p silicon-stream-server --bin stream-server -- serve --help |
@@ -74,16 +97,34 @@ jobs:
 
       # The program of the container tests has to be named: the workspace leaves it out.
       - name: Format and lint
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.look.outputs.changed == 'yes' }}
         shell: bash
         run: |
           cargo fmt --all --check 2>&1 | tee "$RUNNER_TEMP/5-format.log"
           cargo clippy --workspace --all-targets --locked -- -D warnings 2>&1 | tee "$RUNNER_TEMP/6-lint.log"
           cargo clippy --locked -p silicon-stream-cli --test two-copies -- -D warnings 2>&1 | tee "$RUNNER_TEMP/6-lint-two-copies.log"
 
+      # The page of a run shows these lines to everybody, without signing in. The logs hold no secret: the tests make
+      # up everything they use. GitHub shows ten lines for each step, so compile errors come first.
+      - name: The most important lines of what failed
+        if: ${{ failure() }}
+        shell: bash
+        run: bash deploy/pods/annotations.sh error "$RUNNER_TEMP"/*.log
+
+  # Only while next/pods is there: everything about the finished image at every push, also what backend.yml leaves out,
+  # two copies and no QUIC. Remove this job when that branch is merged.
+  image:
+    name: Finished image, on next/pods
+    if: ${{ github.ref == 'refs/heads/next/pods' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Image
         id: image
-        if: ${{ !cancelled() }}
         shell: bash
         run: |
           docker build --progress=plain -t stream-server:check . 2>&1 | tee "$RUNNER_TEMP/7-image.log"
