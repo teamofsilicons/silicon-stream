@@ -120,6 +120,65 @@ async fn a_single_copy_says_goodbye_at_once_and_the_next_one_goes_on() {
     world.database.end().await;
 }
 
+/// A request that is running when the copy is told to stop is finished, also a slow one. Nobody
+/// else waits for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_request_is_finished_before_it_stops() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let (mut copy, t) = world.start().await;
+    let room = open_room(&t, "open").await;
+    let mut viewer = t.ws(&BOB, room.id).await;
+    let address = t.base.trim_start_matches("http://").to_owned();
+    let body = br#"{"name":"finished in time"}"#;
+    let head = format!(
+        "POST /v1/rooms HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        t.token(&ALICE),
+        body.len()
+    );
+    let mut tcp = TcpStream::connect(&address).await.unwrap();
+    tcp.write_all(head.as_bytes()).await.unwrap();
+    tcp.write_all(&body[..5]).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    copy.signal("TERM");
+    let told = Instant::now();
+    viewer
+        .wait_for(
+            "goodbye",
+            |m| matches!(m, ServerMsg::Error { code, .. } if code == codes::SERVER_SHUTDOWN),
+        )
+        .await;
+    assert!(told.elapsed() < Duration::from_secs(2));
+    // The rest comes over five and a half seconds.
+    for piece in body[5..].chunks(2) {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        tcp.write_all(piece).await.unwrap();
+        let new = TcpStream::connect(&address).await;
+        assert!(new.is_err(), "it still takes new connections");
+    }
+    let mut answer = String::new();
+    tokio::time::timeout(WAIT, tcp.read_to_string(&mut answer))
+        .await
+        .expect("no answer")
+        .unwrap();
+    assert!(answer.starts_with("HTTP/1.1 201 "), "{answer}");
+    let status = copy.ended(Duration::from_secs(3)).await;
+    assert!(status.success(), "{status:?}");
+    assert!(told.elapsed() > Duration::from_secs(5));
+    let saved: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM rooms WHERE config ->> 'name' = 'finished in time'",
+    )
+    .fetch_one(&world.database.db)
+    .await
+    .unwrap();
+    assert_eq!(saved, 1);
+    world.database.end().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_room_can_be_joined_again_within_ten_seconds_after_a_kill() {
     let Some(world) = World::new().await else {

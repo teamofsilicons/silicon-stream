@@ -423,9 +423,10 @@ pub(crate) struct Joinable {
 }
 
 /// A room the caller may join, with its configuration; 404 otherwise. During shutdown
-/// every room is closed, which must not read as "no such room": 503 `server_shutdown`.
+/// every live room is closed, which must not read as "no such room": 503 `server_shutdown`,
+/// unless Postgres has the room.
 pub(crate) async fn joinable(hub: &Hub, raw: &str, me: &Identity) -> Answer<Joinable> {
-    if hub.shutdown.is_cancelled() {
+    if hub.rooms_are_gone() {
         return Err(Failure::shutting_down());
     }
     let (room, config) = match hub.find(room_id(raw)?).await? {
@@ -446,6 +447,7 @@ pub(crate) async fn joinable(hub: &Hub, raw: &str, me: &Identity) -> Answer<Join
         Some(room) => match room.config_versioned() {
             Some((config, _)) => config,
             None if room.has_moved() => return Err(Failure::moved()),
+            None if hub.shutdown.is_cancelled() => return Err(Failure::shutting_down()),
             None => return Err(Failure::not_found()),
         },
         None => config,
@@ -686,7 +688,7 @@ async fn list_rooms(
         }
     };
     // The rooms are closed during shutdown; an empty list would be wrong.
-    if hub.shutdown.is_cancelled() {
+    if hub.rooms_are_gone() {
         return Err(Failure::shutting_down());
     }
     let mut listed = hub.owned_by(&me.account.uuid).await?;
@@ -871,6 +873,8 @@ async fn send(
         })?;
     let room = match room {
         Some(room) => room,
+        // Nobody is in it any more, and nobody can come here.
+        None if hub.is_stopping() => return Err(Failure::shutting_down()),
         None => match hub.take(config.id).await? {
             Place::Here(room) => room,
             Place::Elsewhere(_) | Place::Nowhere(_) => return Err(Failure::moved()),
@@ -896,7 +900,14 @@ async fn send(
             sessions: hub.sessions.clone(),
             permit,
         })
-        .map_err(Failure::refusal)?;
+        .map_err(|refusal| {
+            // The room was closed while the frame arrived.
+            if hub.shutdown.is_cancelled() {
+                Failure::shutting_down()
+            } else {
+                Failure::refusal(refusal)
+            }
+        })?;
     hub.http_room_active(room.id());
     Ok((
         StatusCode::ACCEPTED,

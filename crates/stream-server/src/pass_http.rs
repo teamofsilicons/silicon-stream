@@ -99,7 +99,7 @@ pub async fn route(State(hub): State<Arc<Hub>>, request: Request, next: Next) ->
     parts.extensions.insert(me.clone());
     let body = Replay::new(body);
     let end = Instant::now() + cluster.patience();
-    while Instant::now() < end && !hub.shutdown.is_cancelled() {
+    while Instant::now() < end {
         match cluster.find(room).await {
             Err(e) => return Failure::from(e).into_response(),
             Ok(Place::Elsewhere(route)) => {

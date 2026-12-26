@@ -177,9 +177,10 @@ A room the caller may not join answers `404 not_found`, exactly like a room that
 - When the server answers before it has read the whole request body (`401`, `404`, `413` and
   others), the answer says `Connection: close`, and the connection ends. Send the next request on
   a new one.
-- While the server shuts down, room calls (`/v1/rooms…`) answer `503 server_shutdown` and
-  change nothing (rooms are kept); try again in a moment. They never answer `404` or an empty
-  list for that reason.
+- When the server stops, it takes no new connections and finishes the requests that are running,
+  for up to 24 s. What it can't do any more, like a frame for a room it has closed, answers
+  `503 server_shutdown` and changes nothing; try again in a moment. It never answers `404` or an
+  empty list for that reason.
 - **CORS**: browsers may call the API from any origin. Preflights (`OPTIONS`) are answered
   for the methods `GET`, `POST`, `PATCH`, `DELETE` and `OPTIONS` and the request headers
   `Authorization` and `Content-Type`, and every response carries

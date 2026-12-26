@@ -75,6 +75,8 @@ pub async fn serve(hub: Arc<Hub>, listener: TcpListener, app: Router) {
             drop(slot);
         });
     }
+    // New connections are refused from now on, and do not wait for an answer.
+    drop(listener);
     connections.close();
     connections.wait().await;
 }

@@ -8,6 +8,7 @@ use anyhow::Context;
 use quinn::VarInt;
 use silicon_stream_proto::{ALPN_STR, Meta, QUIC_CLOSE_NORMAL, QUIC_OFF_HOST, QuicInfo, WS_PATH};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -24,6 +25,11 @@ use crate::{SERVER_SHUTDOWN, VERSION, http, listener, quic, tls};
 
 /// How long shutdown waits for sessions to say goodbye.
 const DRAIN: Duration = Duration::from_secs(5);
+/// How long running HTTP requests may take to finish, from the moment the server is told to
+/// stop. One second is left for the rest of the program (`main`): it ends within 25.
+const RUNNING_REQUESTS: Duration = Duration::from_secs(24);
+/// How long they get at least, when running streams kept this copy for longer than that.
+const REQUESTS_AFTER_DRAIN: Duration = Duration::from_secs(10);
 
 /// A started server. Dropping it does not stop it; call [`RunningServer::shutdown`].
 pub struct RunningServer {
@@ -245,22 +251,26 @@ impl RunningServer {
         self.quic.as_ref()?.dev_cert_pem.as_deref()
     }
 
-    /// Alone, all of it takes at most 19 s, also when Postgres does not answer and nobody reads
-    /// what they are sent: telling the others 2, asking for others 5, sessions 5, leaving 2,
-    /// QUIC 2, HTTP 2 and the runtime 1 (`main`). Mostly it is well under a second.
+    /// Tells everybody to connect again and stops. HTTP requests that are running are finished,
+    /// beside everything else; nobody new is let in meanwhile.
     ///
-    /// While there is another copy: first gives its rooms away, those with an open track when
-    /// that ends or after `STREAM_DRAIN_SECONDS`. Then stops accepting, stops taking room changes, closes
-    /// every session that is left (they get `error` `server_shutdown`, then a close) and stops
-    /// the listeners.
+    /// Alone it ends within 25 s, also when Postgres does not answer and nobody reads what they
+    /// are sent. The steps take at most 16 s (telling the others 2, asking for others 5, sessions
+    /// 5, leaving 2, QUIC 2), requests until 24 s (`RUNNING_REQUESTS`), and the runtime 1 (`main`).
+    /// Without a running request it is mostly well under a second.
+    ///
+    /// While there is another copy, it first gives its rooms away, those with an open track when
+    /// that ends or after `STREAM_DRAIN_SECONDS`.
     pub async fn shutdown(self) {
         tracing::info!("shutting down");
+        let told = Instant::now();
         if let Some(cluster) = &self.hub.cluster {
             cluster.drain(self.hub.config.drain).await;
         }
+        let requests_until = (told + RUNNING_REQUESTS).max(Instant::now() + REQUESTS_AFTER_DRAIN);
         self.hub.shutdown.cancel();
-        // From here on, room creation and deletion answer 503 `server_shutdown`, and a closed
-        // room refuses reconfiguration.
+        // From here on no room starts here. With Postgres, running requests still read and
+        // change rooms there; without it they answer 503 `server_shutdown`.
         self.hub.rooms.close();
         for room in self.hub.rooms.all() {
             room.shutdown();
@@ -285,7 +295,12 @@ impl RunningServer {
             let idle = quic.endpoint.wait_idle();
             let _ = tokio::time::timeout(Duration::from_secs(2), idle).await;
         }
-        let _ = tokio::time::timeout(Duration::from_secs(2), self.http).await;
+        if tokio::time::timeout_at(requests_until, self.http)
+            .await
+            .is_err()
+        {
+            tracing::warn!("some HTTP requests did not finish in time");
+        }
         tracing::info!("stopped");
     }
 }

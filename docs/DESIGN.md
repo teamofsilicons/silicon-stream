@@ -126,6 +126,7 @@ does not matter which one a person reaches.
   those with an open track when that closes or after `STREAM_DRAIN_SECONDS`. When there is no
   other copy it does not wait: everybody is told to connect again at once, and it ends within
   seconds. In both cases its rooms are free the moment it has ended.
+  HTTP requests that are running are finished, for up to 24 seconds after it was told to stop.
 - **Frames sent while a room changes its copy are lost**, as for everybody who is not connected.
 - The limits of sessions per account and of invitations count all copies together. The counts of
   people and tracks in lists of rooms can be some seconds old for rooms of other copies.

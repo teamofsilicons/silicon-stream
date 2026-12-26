@@ -84,6 +84,17 @@ impl Hub {
         })
     }
 
+    /// Whether this copy starts no rooms any more, because it is stopping.
+    pub fn is_stopping(&self) -> bool {
+        self.shutdown.is_cancelled() || self.cluster.as_ref().is_some_and(|c| c.is_draining())
+    }
+
+    /// Whether rooms can be neither read nor changed any more: the server stops, and they are
+    /// only in its memory.
+    pub fn rooms_are_gone(&self) -> bool {
+        self.shutdown.is_cancelled() && self.cluster.is_none()
+    }
+
     /// A slot for one more QUIC or WebSocket connection, held for the connection's
     /// lifetime; `None` when `STREAM_MAX_CONNECTIONS` are open.
     pub fn connection_slot(&self) -> Option<OwnedSemaphorePermit> {
