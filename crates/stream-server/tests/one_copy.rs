@@ -151,7 +151,10 @@ async fn a_room_can_be_joined_again_within_ten_seconds_after_a_kill() {
             b"hello".to_vec(),
         )
         .await;
-    assert_eq!((status, &body["delivered_to"]), (StatusCode::OK, &json!(1)));
+    assert_eq!(
+        (status, &body["delivered_to"]),
+        (StatusCode::ACCEPTED, &json!(1))
+    );
     assert_eq!(&viewer.frame().await.payload[..], b"hello");
     drop(new);
     world.database.end().await;

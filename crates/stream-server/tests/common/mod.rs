@@ -433,6 +433,86 @@ impl Database {
     }
 }
 
+/// The way to Postgres, which a test can break.
+pub struct Line {
+    /// Postgres at this end of the line.
+    pub url: String,
+    state: tokio::sync::watch::Sender<LineState>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum LineState {
+    Works,
+    /// Nothing arrives any more, and nobody says so.
+    Silent,
+    /// Connections break, and new ones are refused at once.
+    Cut,
+}
+
+impl Line {
+    pub async fn to(postgres: &str) -> Self {
+        let mut url = url::Url::parse(postgres).unwrap();
+        let to = format!("{}:{}", url.host_str().unwrap(), url.port().unwrap_or(5432));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        url.set_host(Some("127.0.0.1")).unwrap();
+        url.set_port(Some(listener.local_addr().unwrap().port()))
+            .unwrap();
+        let (state, seen) = tokio::sync::watch::channel(LineState::Works);
+        tokio::spawn(async move {
+            while let Ok((near, _)) = listener.accept().await {
+                if *seen.borrow() == LineState::Cut {
+                    continue;
+                }
+                let far = tokio::net::TcpStream::connect(&to).await.unwrap();
+                let (near, far) = (near.into_split(), far.into_split());
+                tokio::spawn(pass(near.0, far.1, seen.clone()));
+                tokio::spawn(pass(far.0, near.1, seen.clone()));
+            }
+        });
+        Self {
+            url: url.to_string(),
+            state,
+        }
+    }
+
+    /// Breaks it.
+    pub fn stop(&self, silent: bool) {
+        self.state.send_replace(match silent {
+            true => LineState::Silent,
+            false => LineState::Cut,
+        });
+    }
+
+    pub fn go_on(&self) {
+        self.state.send_replace(LineState::Works);
+    }
+}
+
+/// Copies one direction. What broke while the line was silent stays broken, as with a machine
+/// that is gone for good.
+async fn pass(
+    mut from: tokio::net::tcp::OwnedReadHalf,
+    mut to: tokio::net::tcp::OwnedWriteHalf,
+    mut state: tokio::sync::watch::Receiver<LineState>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut piece = vec![0; 16 * 1024];
+    loop {
+        tokio::select! {
+            biased;
+            changed = state.changed() => match changed.map(|()| *state.borrow()) {
+                Ok(LineState::Works) => {}
+                Ok(LineState::Silent) => std::future::pending().await,
+                Ok(LineState::Cut) | Err(_) => return,
+            },
+            read = from.read(&mut piece) => match read {
+                Ok(n) if n > 0 => if to.write_all(&piece[..n]).await.is_err() { return },
+                _ => return,
+            },
+        }
+    }
+}
+
 /// Stands for the address of a server without QUIC.
 pub const NO_QUIC: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 0);
@@ -645,6 +725,13 @@ impl TestServer {
     // --- QUIC ------------------------------------------------------------------------
 
     pub fn quic_client_config(&self, transport: quinn::TransportConfig) -> quinn::ClientConfig {
+        let mut config = self.quic_client_config_for(ALPN);
+        config.transport_config(Arc::new(transport));
+        config
+    }
+
+    /// A client that speaks this protocol.
+    pub fn quic_client_config_for(&self, alpn: &[u8]) -> quinn::ClientConfig {
         let mut roots = rustls::RootCertStore::empty();
         for cert in CertificateDer::pem_slice_iter(self.cert_pem.as_bytes()) {
             roots.add(cert.unwrap()).unwrap();
@@ -656,11 +743,9 @@ impl TestServer {
         .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
-        tls.alpn_protocols = vec![ALPN.to_vec()];
+        tls.alpn_protocols = vec![alpn.to_vec()];
         let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
-        let mut config = quinn::ClientConfig::new(Arc::new(crypto));
-        config.transport_config(Arc::new(transport));
-        config
+        quinn::ClientConfig::new(Arc::new(crypto))
     }
 
     pub async fn quic_connect(
