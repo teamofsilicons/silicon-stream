@@ -1264,6 +1264,14 @@ pub async fn inner() {
                 }
             }
         }
+        for header in &headers {
+            let refused = upgrade(room, door, header).await;
+            assert_eq!(
+                refused,
+                Err(403),
+                "a WebSocket with the false proof {header:?}"
+            );
+        }
         // And without that header everything is as always.
         world
             .ask_as(&ALICE, door, Method::GET, &path, None, 200)
@@ -1274,16 +1282,17 @@ pub async fn inner() {
     transport.max_idle_timeout(Some(quinn::VarInt::from_u32(20_000).into()));
     let endpoint = quic_endpoint(anybody(), COPY_ALPN, transport);
     // From, to, and an HMAC that nobody can make without the secret.
-    let mut right_form: Vec<u8> = ids
-        .iter()
-        .rev()
-        .flat_map(|id| id.parse::<Uuid>().expect("an id").into_bytes())
-        .collect();
-    right_form.extend([0; 32]);
-    let proofs: [(&str, &[u8]); 4] = [
+    let right_form = |from: &str, to: &str| {
+        let ids = [from, to].map(|id| id.parse::<Uuid>().expect("an id").into_bytes());
+        [ids.concat(), vec![0; 32]].concat()
+    };
+    let to_first = right_form(&ids[1], &ids[0]);
+    let to_second = right_form(&ids[0], &ids[1]);
+    let proofs: [(&str, &[u8]); 5] = [
         ("nothing", b""),
         ("noise", &[7; 64]),
-        ("the right form", &right_form),
+        ("the right form for copy 1", &to_first),
+        ("the right form for copy 2", &to_second),
         ("a person's hello", br#"{"t":"hello"}"#),
     ];
     let mut handshakes = 0;
@@ -1321,6 +1330,22 @@ pub async fn inner() {
     );
     assert_eq!(world.ready(1).await, Some(200));
     logs_are_clean(world, &[1, 2]).await;
+}
+
+/// Asks for a WebSocket as another copy would. An error is the status of the answer.
+async fn upgrade(room: Uuid, door: Door, header: &str) -> Result<(), u16> {
+    use tokio_tungstenite::tungstenite::{Error, client::IntoClientRequest};
+
+    let mut request = format!("{}/v1/rooms/{room}/ws", door.ws())
+        .into_client_request()
+        .expect("a request");
+    let value = header.parse().expect("a header");
+    request.headers_mut().insert(COPY_HEADER, value);
+    match tokio_tungstenite::connect_async(request).await {
+        Ok(_) => Ok(()),
+        Err(Error::Http(answer)) => Err(answer.status().as_u16()),
+        Err(e) => panic!("no answer to a WebSocket upgrade: {e}"),
+    }
 }
 
 /// Accepts every certificate, like somebody who only wants to try.
