@@ -413,6 +413,20 @@ impl Sending {
         stdin.flush().unwrap();
     }
 
+    /// Waits until its session is over and it says that it joins again. Returns that line.
+    fn joins_again(&mut self) -> String {
+        let mut said = String::new();
+        loop {
+            let mut line = String::new();
+            let read = self.says.read_line(&mut line).unwrap();
+            assert!(read > 0, "it ended without joining again: {said}");
+            if line.contains("Joining the room again") {
+                return line;
+            }
+            said.push_str(&line);
+        }
+    }
+
     /// Ends stdin. Returns the exit code, stdout, the rest of stderr, and the frames that came.
     fn finish(mut self) -> (i32, String, String, Vec<String>) {
         drop(self.child.stdin.take());
@@ -433,9 +447,7 @@ fn send_goes_on_after_a_restart_and_sends_nothing_twice() {
         &["--stdin", "--lines"],
     );
     send.write("one\n");
-    let mut first = String::new();
-    send.says.read_line(&mut first).unwrap();
-    assert!(first.contains("Joining the room again"), "{first}");
+    let first = send.joins_again();
     assert!(first.contains("nothing is sent twice"), "{first}");
     // Written while nobody is there: it waits.
     send.write("two\nthree\n");
@@ -460,8 +472,8 @@ fn send_in_chunks_goes_on_too() {
         &[Act::TakeThenShutdown(0), Act::TakeAll],
         &["--stdin", "--chunk", "2"],
     );
-    let mut first = String::new();
-    send.says.read_line(&mut first).unwrap();
+    // Earlier, a frame could still go to the session that is ending, and be lost with it.
+    send.joins_again();
     send.write("aabbc");
     let (code, out, err, got) = send.finish();
     assert_eq!(code, 0, "{out}{err}");
@@ -475,6 +487,8 @@ fn send_ends_when_the_room_is_gone_after_a_restart() {
         &["--stdin", "--lines"],
     );
     send.write("one\n");
+    // If stdin ended before the restart, everything would be sent and `send` would be done.
+    send.joins_again();
     let hellos = send.relay.hellos.clone();
     let (code, out, err, got) = send.finish();
     assert_eq!(code, 1, "{out}{err}");
