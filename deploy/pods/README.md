@@ -33,6 +33,9 @@ The commands of the image are `/server serve`, `/server migrate` (once before ea
 QUIC's encryption ends in the pod. That is why the pod needs the certificate for `quic.stream.teamofsilicons.com` and its key, as two read-only
 files. `STREAM_TLS_CERT` and `STREAM_TLS_KEY` say where they are. The server reads them again within a minute when they change.
 
+QUIC costs a second load balancer, so it has a switch. With `STREAM_QUIC=off` the server opens no UDP port and needs no certificate and no name for
+QUIC. The website works as before, over WebSocket. `silicon-stream listen` and `silicon-stream send` speak only QUIC, so they don't work then.
+
 ## Run two copies on your computer
 
 You need Docker and nothing else:
@@ -41,9 +44,11 @@ You need Docker and nothing else:
 bash deploy/pods/two-copies.sh            # everything
 bash deploy/pods/two-copies.sh --list     # the names of the parts
 bash deploy/pods/two-copies.sh ws stop    # only these parts
+bash deploy/pods/two-copies.sh --quic off # with QUIC switched off, every part that needs no QUIC
+bash deploy/pods/two-copies.sh --quic both
 ```
 
-The script builds the image, starts Postgres and two copies with a read-only disk for every part, and checks what `two-copies.sh --list` says. It
+The script builds the image, starts Postgres 18 and two copies with a read-only disk for every part, and checks what `two-copies.sh --list` says. It
 opens no ports on your computer, its containers can't reach the internet, and it removes everything it started, also after a failure. All people,
 rooms and neighbours in it are made up.
 

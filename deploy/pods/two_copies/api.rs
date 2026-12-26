@@ -120,7 +120,7 @@ fn cases(method: &str, path: &str, t: &Things) -> Vec<Case> {
             vec![case("normal", &ALICE, path, 200, "\"openapi\"").signed_out()]
         }
         ("GET", "/healthz") => vec![case("normal", &ALICE, path, 200, "ok").signed_out()],
-        ("GET", "/v1/meta") => vec![case("normal", &ALICE, path, 200, QUIC_NAME).signed_out()],
+        ("GET", "/v1/meta") => vec![case("normal", &ALICE, path, 200, "\"quic\"").signed_out()],
         ("GET", "/v1/notifications") => {
             vec![case("normal", &ALICE, path, 200, "\"enabled\":true").signed_out()]
         }
@@ -256,6 +256,14 @@ fn cases(method: &str, path: &str, t: &Things) -> Vec<Case> {
                 "",
             )
             .bytes(vec![7; 1024 * 1024]),
+            case(
+                "one byte too many",
+                &BOB,
+                format!("{room}/send?track=big"),
+                413,
+                "payload_too_large",
+            )
+            .bytes(vec![7; 1024 * 1024 + 1]),
             case("may only join", &CAROL, &send, 403, "send_not_allowed").bytes(b"hello".to_vec()),
             case("somebody else", &MALLORY, &send, 404, "not_found").bytes(b"hello".to_vec()),
             case(
@@ -627,9 +635,25 @@ pub async fn every_call() {
 
 /// Joining over a WebSocket and QUIC, with the right and the wrong sign-in.
 async fn sockets(world: &World, problems: &mut Vec<String>) {
+    let ways: &[Way] = if world.quic() {
+        &[Way::Ws, Way::Quic]
+    } else {
+        &[Way::Ws]
+    };
     for door in [Door::Copy(1), Door::Copy(2)] {
+        // Clients learn here whether there is QUIC, and where.
+        let meta = request(world, door, "GET", "/v1/meta", None, &Body::None).await;
+        let quic = &meta.json()["quic"];
+        let right = if world.quic() {
+            quic["host"] == QUIC_NAME && quic["enabled"] != false
+        } else {
+            quic["host"] == "quic-is-off.invalid" && quic["enabled"] == false
+        };
+        if !right {
+            problems.push(format!("GET /v1/meta at {door:?} says about QUIC: {quic}"));
+        }
         let things = things(world, door).await;
-        for way in [Way::Ws, Way::Quic] {
+        for &way in ways {
             let mut bob = Person::join(world, &BOB, things.room, way, door).await;
             let carol = Person::join(world, &CAROL, things.room, way, door).await;
             for (who, room) in [

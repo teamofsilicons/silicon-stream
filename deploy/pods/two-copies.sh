@@ -4,6 +4,8 @@
 #   two-copies.sh              every part
 #   two-copies.sh --list       the parts, and what each one checks
 #   two-copies.sh ws stop      only these parts
+#   two-copies.sh --quic off   with STREAM_QUIC=off: every part that needs no QUIC
+#   two-copies.sh --quic both  with it and without it, side by side
 #
 #   STREAM_IMAGE=name          test this image, don't build one
 #   STREAM_PARTS_AT_ONCE=4     how many parts run side by side
@@ -18,11 +20,13 @@
 set -u -o pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-postgres=postgres:17-alpine
+postgres=postgres:18-alpine
 
 parts() { cut -d" " -f1 "$here/two_copies/parts.txt"; }
 
-# ---- one part: `two-copies.sh --one <run> <part>`, started by the script itself ----------------------------
+needs_quic() { case $1 in quic | *-quic | listen) return 0 ;; *) return 1 ;; esac; }
+
+# ---- one part: `two-copies.sh --one <run> <on|off>:<part>`, started by the script itself ----------------------------
 
 base64_line() { base64 | tr -d '\n'; }
 
@@ -31,8 +35,8 @@ answer() {
   shift
   case $verb in
     postgres)
-      docker run -d --name "$world-postgres" --label "$label" --network "container:$world" \
-        --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD=test "$postgres" >/dev/null || return 1
+      docker run -d --name "$world-postgres" "${labels[@]}" --network "container:$world" \
+        --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=test "$postgres" >/dev/null || return 1
       for n in $(seq 120); do
         docker exec "$world-postgres" pg_isready -q -h 127.0.0.1 -U postgres && { echo ok; return; }
         sleep 0.5
@@ -40,7 +44,7 @@ answer() {
       return 1
       ;;
     run) # a command of the image, to its end
-      out=$(docker run --rm --label "$label" "${pod[@]}" "$STREAM_IMAGE" "$@" 2>&1)
+      out=$(docker run --rm "${labels[@]}" "${pod[@]}" "$STREAM_IMAGE" "$@" 2>&1)
       code=$?
       echo "ok $code $(printf '%s' "$out" | base64_line)"
       ;;
@@ -49,7 +53,7 @@ answer() {
       shift
       local settings=()
       for setting in "$@"; do settings+=(-e "$setting"); done
-      docker run -d --name "$name" --label "$label" "${pod[@]}" "${settings[@]}" "$STREAM_IMAGE" serve >/dev/null || return 1
+      docker run -d --name "$name" "${labels[@]}" "${pod[@]}" "${settings[@]}" "$STREAM_IMAGE" serve >/dev/null || return 1
       echo ok
       ;;
     term) docker kill -s TERM "$world-copy$1" >/dev/null && echo ok ;;
@@ -66,32 +70,36 @@ answer() {
 }
 
 one() {
-  local part=$1 line started=$SECONDS code
-  world=$run-$part
+  local quic=${1%%:*} part=${1#*:} line started=$SECONDS code
+  local shown=$part
+  [ "$quic" = on ] || shown=$part/no-quic
+  world=$run-$quic-$part
+  # The second one is for this part alone: names are not enough, `race` is also the start of `race-quic`.
+  labels=(--label "$label" --label "stream-part=$world")
   # The server's image runs the way a pod does: read-only disk, no rights, little memory.
   pod=(--read-only --cap-drop ALL --security-opt no-new-privileges --memory 512m --network "container:$world"
     -v "$world-shared:/shared:ro" -e STREAM_COPY_SECRET
     -e "DATABASE_URL=postgres://postgres:test@127.0.0.1:5432/postgres")
-  docker volume create --label "$label" "$world-shared" >/dev/null || exit 1
+  docker volume create "${labels[@]}" "$world-shared" >/dev/null || exit 1
   # Open for reading and writing, so that nobody waits for the other end.
-  mkfifo "$STREAM_TEST_DIR/$part" && exec 3<>"$STREAM_TEST_DIR/$part" || exit 1
-  docker run -i --name "$world" --label "$label" --network none --add-host quic.stream.test:127.0.0.1 \
-    -v "$world-shared:/shared" "$run:test" "$part" <"$STREAM_TEST_DIR/$part" 2>&1 |
+  mkfifo "$STREAM_TEST_DIR/$quic-$part" && exec 3<>"$STREAM_TEST_DIR/$quic-$part" || exit 1
+  docker run -i --name "$world" "${labels[@]}" --network none --add-host quic.stream.test:127.0.0.1 \
+    -e "STREAM_QUIC=$quic" -v "$world-shared:/shared" "$run:test" "$part" <"$STREAM_TEST_DIR/$quic-$part" 2>&1 |
     while IFS= read -r line; do
       case $line in
         "@ "*)
           # shellcheck disable=SC2086 # words on purpose: no setting here has a space
           answer ${line#@ } >&3 || echo "failed" >&3
           ;;
-        *) printf '%-10s  %s\n' "$part" "$line" ;;
+        *) printf '%-17s  %s\n' "$shown" "$line" ;;
       esac
     done
   code=$?
   if [ $code = 0 ]; then line=passed; else line=FAILED; fi
-  echo "$line $part ($((SECONDS - started)) s)" >>"$STREAM_TEST_DIR/results"
+  echo "$line $shown ($((SECONDS - started)) s)" >>"$STREAM_TEST_DIR/results"
   # What this part made is not needed any more. The rest of the run goes on.
   local names
-  names=$(docker ps -aq --filter "label=$label" --filter "name=^$world(-|$)")
+  names=$(docker ps -aq --filter "label=stream-part=$world")
   # shellcheck disable=SC2086
   [ -z "$names" ] || docker rm -f -v $names >/dev/null 2>&1
   exit $code
@@ -110,13 +118,31 @@ if [ "${1:-}" = --list ]; then
   exit
 fi
 
-wanted=("$@")
-if [ $# = 0 ]; then
-  while IFS= read -r name; do wanted+=("$name"); done < <(parts)
+modes=on
+if [ "${1:-}" = --quic ]; then
+  case ${2:-} in
+    on | off) modes=$2 ;;
+    both) modes="on off" ;;
+    *) echo "--quic on, off or both" >&2; exit 2 ;;
+  esac
+  shift 2
 fi
-for name in "${wanted[@]}"; do
+for name in "$@"; do
   grep -qxe "$name" <(parts) || { echo "no such part: $name. Try --list" >&2; exit 2; }
 done
+wanted=()
+for mode in $modes; do
+  while IFS= read -r name; do
+    [ $# = 0 ] || grep -qxe "$name" <(printf '%s\n' "$@") || continue
+    if [ "$mode" = off ] && needs_quic "$name"; then
+      # Leaving out what somebody asked for by name would look like a passed test.
+      [ $# = 0 ] || echo "left out with --quic off, it needs QUIC: $name" >&2
+      continue
+    fi
+    wanted+=("$mode:$name")
+  done < <(parts)
+done
+[ ${#wanted[@]} -gt 0 ] || { echo "nothing to test" >&2; exit 2; }
 docker version >/dev/null || { echo "Docker does not answer" >&2; exit 1; }
 
 run=stream-two-copies-$$-$RANDOM

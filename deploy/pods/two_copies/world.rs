@@ -90,16 +90,23 @@ pub struct World {
     pub front: Front,
     pub http: reqwest::Client,
     script: tokio::sync::Mutex<tokio::io::Lines<BufReader<Stdin>>>,
-    certificate: String,
+    /// Nothing when the copies run with `STREAM_QUIC=off`.
+    certificate: Option<String>,
 }
 
 impl World {
     /// Postgres with the tables, the neighbours and the load balancers, but no copy yet.
     pub async fn empty() -> Self {
-        let certificate = make_certificate();
+        // two-copies.sh says it: `--quic on` or `--quic off`.
+        let quic = match std::env::var("STREAM_QUIC").as_deref() {
+            Ok("on") => true,
+            Ok("off") => false,
+            other => panic!("STREAM_QUIC has to be on or off, not {other:?}"),
+        };
+        let certificate = quic.then(make_certificate);
         let world = Self {
             neighbours: Neighbours::start().await,
-            front: Front::start().await,
+            front: Front::start(quic).await,
             // A new connection for every request, like people who don't know each other.
             http: reqwest::Client::builder()
                 .pool_max_idle_per_host(0)
@@ -120,7 +127,15 @@ impl World {
         assert_eq!(code, 0, "migrate failed:\n{out}");
         tokio::join!(world.start_copy(1, settings), world.start_copy(2, settings));
         world.front.only(&[1, 2]);
+        // This program and the copies share one network, so it sees their ports too.
+        let udp = udp_ports();
+        assert_eq!(!udp.is_empty(), world.quic(), "open UDP ports: {udp:?}");
         world
+    }
+
+    /// Whether the copies speak QUIC.
+    pub fn quic(&self) -> bool {
+        self.certificate.is_some()
     }
 
     // ---- what two-copies.sh does for us --------------------------------------------------
@@ -148,13 +163,20 @@ impl World {
             ("SILICON_ORGANIZATIONS_BACKEND_URL", n.organizations.clone()),
             ("SILICON_CONTACTS_BACKEND_URL", n.contacts.clone()),
             ("SILICON_TING_BACKEND_URL", n.ting.clone()),
-            ("STREAM_PUBLIC_QUIC_HOST", QUIC_NAME.to_owned()),
-            ("STREAM_PUBLIC_QUIC_PORT", FRONT_QUIC.to_string()),
-            ("STREAM_TLS_CERT", format!("{SHARED}/fullchain.pem")),
-            ("STREAM_TLS_KEY", format!("{SHARED}/privkey.pem")),
             ("POD_IP", "127.0.0.1".to_owned()),
         ]
         .into();
+        if self.quic() {
+            all.extend([
+                ("STREAM_PUBLIC_QUIC_HOST", QUIC_NAME.to_owned()),
+                ("STREAM_PUBLIC_QUIC_PORT", FRONT_QUIC.to_string()),
+                ("STREAM_TLS_CERT", format!("{SHARED}/fullchain.pem")),
+                ("STREAM_TLS_KEY", format!("{SHARED}/privkey.pem")),
+            ]);
+        } else {
+            // Nothing else about QUIC: the copies have to work without it.
+            all.insert("STREAM_QUIC", "off".to_owned());
+        }
         for (name, value) in extra {
             all.insert(name, (*value).to_owned());
         }
@@ -174,10 +196,10 @@ impl World {
     pub async fn start_copy(&self, n: u8, extra: &[(&str, &str)]) {
         let http = format!("0.0.0.0:{}", 8080 + u16::from(n));
         let quic = format!("0.0.0.0:{}", 8780 + u16::from(n));
-        let mut all = vec![
-            ("STREAM_HTTP_ADDR", http.as_str()),
-            ("STREAM_QUIC_ADDR", quic.as_str()),
-        ];
+        let mut all = vec![("STREAM_HTTP_ADDR", http.as_str())];
+        if self.quic() {
+            all.push(("STREAM_QUIC_ADDR", quic.as_str()));
+        }
         all.extend_from_slice(extra);
         self.ask(&format!("start {n}{}", self.settings(&all))).await;
         let started = Instant::now();
@@ -365,14 +387,14 @@ impl World {
         StreamClient::builder()
             .api_url(door.http())
             .access_token(self.neighbours.token(user))
-            .ca_cert_pem(&self.certificate)
+            .ca_cert_pem(self.certificate())
             .quic_addr(door.quic())
             .build()
             .expect("a client")
     }
 
     pub fn certificate(&self) -> &str {
-        &self.certificate
+        self.certificate.as_deref().expect("a run with QUIC")
     }
 }
 
@@ -383,6 +405,19 @@ pub fn id_of(room: &Value) -> Uuid {
 fn decode(base64: &str) -> String {
     let bytes = STANDARD.decode(base64).expect("base64 from two-copies.sh");
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Every open UDP port in this network, as Linux writes them down.
+fn udp_ports() -> Vec<String> {
+    ["/proc/net/udp", "/proc/net/udp6"]
+        .iter()
+        .filter_map(|file| std::fs::read_to_string(file).ok())
+        .flat_map(|all| {
+            let lines = all.lines().skip(1);
+            let ports = lines.filter_map(|line| line.split_whitespace().nth(1));
+            ports.map(str::to_owned).collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// QUIC's certificate, made now and good only for this run.
@@ -407,16 +442,18 @@ pub struct Front {
 }
 
 impl Front {
-    async fn start() -> Self {
+    async fn start(quic: bool) -> Self {
         let copies = Arc::new(Mutex::new(Vec::new()));
         let tcp = TcpListener::bind(("127.0.0.1", FRONT_HTTP))
             .await
             .expect("the TCP port");
-        let udp = UdpSocket::bind(("127.0.0.1", FRONT_QUIC))
-            .await
-            .expect("the UDP port");
         tokio::spawn(pass_tcp(tcp, copies.clone()));
-        tokio::spawn(pass_udp(Arc::new(udp), copies.clone()));
+        if quic {
+            let udp = UdpSocket::bind(("127.0.0.1", FRONT_QUIC))
+                .await
+                .expect("the UDP port");
+            tokio::spawn(pass_udp(Arc::new(udp), copies.clone()));
+        }
         Self { copies }
     }
 

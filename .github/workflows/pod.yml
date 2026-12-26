@@ -26,7 +26,7 @@ jobs:
     timeout-minutes: 75
     services:
       postgres:
-        image: postgres:17-alpine
+        image: postgres:18-alpine
         env:
           POSTGRES_PASSWORD: test
         ports: ["5432:5432"]
@@ -84,8 +84,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo clippy --locked -p silicon-stream-cli --test two-copies -- -D warnings
 
-      - name: Two copies test
+      - name: Two copies test, with and without QUIC
         if: ${{ !cancelled() && steps.image.outcome == 'success' }}
         env:
           STREAM_IMAGE: stream-server:check
-        run: bash deploy/pods/two-copies.sh
+        run: bash deploy/pods/two-copies.sh --quic both

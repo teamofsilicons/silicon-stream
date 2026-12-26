@@ -1278,6 +1278,15 @@ pub async fn inner() {
             .await;
     }
 
+    if world.quic() {
+        inner_quic(&ids).await;
+    }
+    assert_eq!(world.ready(1).await, Some(200));
+    logs_are_clean(world, &[1, 2]).await;
+}
+
+/// The same with the QUIC protocol that copies speak to each other.
+async fn inner_quic(ids: &[String]) {
     let mut transport = quinn::TransportConfig::default();
     transport.max_idle_timeout(Some(quinn::VarInt::from_u32(20_000).into()));
     let endpoint = quic_endpoint(anybody(), COPY_ALPN, transport);
@@ -1328,8 +1337,6 @@ pub async fn inner() {
         "no copy speaks {:?}",
         String::from_utf8_lossy(COPY_ALPN)
     );
-    assert_eq!(world.ready(1).await, Some(200));
-    logs_are_clean(world, &[1, 2]).await;
 }
 
 /// Asks for a WebSocket as another copy would. An error is the status of the answer.
