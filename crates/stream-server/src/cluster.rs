@@ -306,7 +306,7 @@ impl Cluster {
     fn applied(self: &Arc<Self>, id: Uuid, changed: &Result<Changed, sqlx::Error>) {
         let Some(room) = self.here(id) else { return };
         match changed {
-            Ok(Changed::Done(config)) => room.replace(config.clone()),
+            Ok(Changed::Done(config)) => room.replace(config.as_ref().clone()),
             Ok(Changed::NoRoom) => {
                 self.parts.rooms.forget(&room);
                 room.delete();

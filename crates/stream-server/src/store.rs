@@ -67,7 +67,7 @@ pub enum Taken {
 #[derive(Debug)]
 pub enum Changed {
     /// Saved. The settings as they are now (deleted: as they were).
-    Done(RoomConfig),
+    Done(Box<RoomConfig>),
     /// A living copy is its home: it has to do this.
     Elsewhere,
     /// There is no such room.
@@ -458,7 +458,7 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
             tx.commit().await?;
-            Ok(Changed::Done(config))
+            Ok(Changed::Done(Box::new(config)))
         })
         .await
     }
@@ -481,7 +481,7 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
             tx.commit().await?;
-            Ok(Changed::Done(config))
+            Ok(Changed::Done(Box::new(config)))
         })
         .await
     }

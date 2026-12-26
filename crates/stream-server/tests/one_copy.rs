@@ -129,8 +129,9 @@ async fn a_room_can_be_joined_again_within_ten_seconds_after_a_kill() {
     let (new, t) = world.start().await;
     // The dead copy still has the room for some seconds. A person who tries again and again
     // gets in as soon as that is over.
+    let token = t.token(&BOB);
     let mut viewer = loop {
-        let hello = t.ws_hello(&t.token(&BOB), room.id, room.id);
+        let hello = t.ws_hello(&token, room.id, room.id);
         if let Ok(peer) = tokio::time::timeout(Duration::from_secs(10), hello).await
             && matches!(peer.first, ServerMsg::Welcome(_))
         {

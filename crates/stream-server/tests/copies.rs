@@ -91,7 +91,8 @@ async fn join_again(
         let left = within
             .checked_sub(start.elapsed())
             .expect("not back in time");
-        let hello = t.ws_hello(&t.token(user), room, room);
+        let token = t.token(user);
+        let hello = t.ws_hello(&token, room, room);
         if let Ok(peer) = tokio::time::timeout(left, hello).await
             && matches!(peer.first, ServerMsg::Welcome(_))
         {

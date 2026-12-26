@@ -198,7 +198,7 @@ fn listed(rooms: &[Arc<LiveRoom>]) -> Vec<Listed> {
 
 fn changed(changed: Changed) -> Answer<RoomConfig> {
     match changed {
-        Changed::Done(config) => Ok(config),
+        Changed::Done(config) => Ok(*config),
         Changed::NoRoom => Err(Failure::not_found()),
         Changed::Elsewhere => Err(Failure::moved()),
     }
