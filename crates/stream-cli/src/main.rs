@@ -11,6 +11,7 @@ mod error;
 mod listen;
 mod notifications;
 mod output;
+mod rejoin;
 mod renew;
 mod rooms;
 mod send;
@@ -203,8 +204,10 @@ Examples:
 
 Members joining and leaving and tracks opening and closing are shown on stderr (with --json, as JSON
 lines with their own \"type\" on stdout). The sign-in is renewed while listening, so a listen can run
-for days. Stops on Ctrl-C, after --count frames, when stdout closes, or when the room is deleted (exit
-0); a kick exits 1 (3 when the sign-in was refused).")]
+for days. When Silicon Stream restarts or the connection is lost, it says so on stderr and joins again
+by itself; frames sent meanwhile are missed. It gives up after 5 minutes (exit 1). Stops on Ctrl-C, after
+--count frames, when stdout closes, or when the room is deleted (exit 0); a kick exits 1 (3 when the
+sign-in was refused).")]
     Listen(ListenArgs),
 }
 

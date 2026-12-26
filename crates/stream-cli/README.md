@@ -16,7 +16,8 @@ It is built on the Rust package in `../stream-client` and is released through Si
 3. `src/session.rs` renews the sign-in when it has less than two minutes left. A lock file makes sure
    that only one process does this at a time.
 4. The command runs: `auth.rs` (login, logout, whoami), `rooms.rs`, `send.rs`, `listen.rs` or
-   `notifications.rs`. `renew.rs` keeps the sign-in fresh while `listen` or `send` runs for days.
+   `notifications.rs`. `renew.rs` keeps the sign-in fresh while `listen` or `send` runs for days, and
+   `rejoin.rs` brings `listen` back into the room when its connection was lost.
 5. `src/output.rs` prints the result and `src/error.rs` turns a failure into a code, a hint and an exit
    code.
 
@@ -62,6 +63,13 @@ addresses. The CLI records nothing about how it is used.
 - **A room name works only for rooms you own.** For anyone else's room, use its id.
 - **Exit codes mean something:** 0 done, 1 failed, 2 wrong usage, 3 signed out, 130 stopped with Ctrl-C.
 - **`listen` shows only what is sent after it starts.** Nothing is stored or replayed.
+- **`listen` comes back by itself, and what was sent meanwhile is lost.** Every release restarts the
+  server, and a room then moves to another copy of it. `listen` says so on stderr and joins again, after
+  half a second at first, then after longer and slightly random pauses. After 5 minutes without success it
+  stops with exit code 1. A deleted room, lost access or a refused sign-in still ends it, and so does a
+  first join that fails.
+- **`send` does not come back by itself.** A running `send --stdin` ends with exit code 1 when its
+  connection is lost, because it can't know which frames arrived.
 - **`notifications listen` uses your Ting sign-in,** so sign in with `ting login` in the same
   `SILICON_HOME` first.
 - **Print through `output.rs`, never `println!`.** That one crashes when the output is closed, for example

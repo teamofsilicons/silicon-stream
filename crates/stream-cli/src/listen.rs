@@ -1,5 +1,6 @@
-//! `listen ROOM`: join, print frames as they arrive, keep the session's sign-in fresh, and
-//! stop cleanly on Ctrl-C, `--count`, a closed stdout, or when the room is deleted.
+//! `listen ROOM`: join, print frames as they arrive, keep the session's sign-in fresh, join again
+//! when the connection is lost (`rejoin.rs`), and stop cleanly on Ctrl-C, `--count`, a closed
+//! stdout, or when the room is deleted.
 
 use std::io::Write as _;
 
@@ -7,12 +8,13 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use silicon_stream::{
-    CloseReason, Event, JoinOptions, KickReason, OffsetDateTime, TrackInfo, Uuid,
+    CloseReason, Event, JoinOptions, KickReason, OffsetDateTime, Session, TrackInfo, Uuid,
 };
 
 use crate::ctx::{Ctx, stop_signal};
 use crate::error::{CliError, CliResult};
 use crate::output::{self, clock, plural, safe_text};
+use crate::rejoin::Rejoiner;
 use crate::renew::Renewer;
 use crate::session::{now, rfc3339};
 
@@ -161,15 +163,11 @@ pub async fn listen(ctx: &Ctx, args: ListenArgs) -> CliResult<()> {
     }
     let client = ctx.client().await?;
     let room = crate::rooms::resolve(&client, &args.room).await?;
-    let mut session = client
-        .join(
-            room,
-            JoinOptions {
-                receive: args.receive,
-                ..Default::default()
-            },
-        )
-        .await?;
+    let options = JoinOptions {
+        receive: args.receive,
+        ..Default::default()
+    };
+    let mut session = client.join(room, options.clone()).await?;
     let printer = Printer {
         style: if ctx.json {
             Style::Json
@@ -181,47 +179,92 @@ pub async fn listen(ctx: &Ctx, args: ListenArgs) -> CliResult<()> {
         quiet: ctx.quiet,
         room,
     };
-    announce(&printer, &session);
-
-    let mut renewer = Renewer::start(ctx.provider.clone(), session.handle(), ctx.json);
     let stop = stop_signal();
     tokio::pin!(stop);
     let mut frames = 0u64;
-    let result = loop {
-        tokio::select! {
-            event = session.next_event() => match event {
-                Some(Event::Frame { track, seq, payload }) => {
-                    if !args.tracks.is_empty() && !args.tracks.contains(&track.name) {
-                        continue;
-                    }
-                    if let Err(e) = printer.frame(&track, seq, &payload) {
-                        break output::stdout_failed(&e);
-                    }
-                    frames += 1;
-                    if args.count.is_some_and(|n| frames >= n) {
-                        break Ok(());
-                    }
+    let mut rejoiner = Rejoiner::new();
+    loop {
+        announce(&printer, &session);
+        let end = tokio::select! {
+            end = follow(ctx, &args, &printer, &mut session, &mut frames) => end,
+            _ = &mut stop => End::Stop(Ok(())),
+        };
+        let lost = match end {
+            End::Lost(lost) => lost,
+            End::Stop(result) => {
+                if !session.is_closed() {
+                    let _ = session.leave().await;
                 }
-                Some(Event::Closed(reason)) => break closed(&printer, reason),
-                None => break Ok(()),
-                Some(other) => {
-                    if let Err(e) = printer.on_event(other) {
-                        break output::stdout_failed(&e);
-                    }
-                }
-            },
-            _ = &mut stop => break Ok(()),
-            e = renewer.failed() => break Err(e),
-        }
-    };
-    drop(renewer);
-    if !session.is_closed() {
-        let _ = session.leave().await;
+                return result;
+            }
+        };
+        // The access token may have expired meanwhile, so every try asks for a usable one.
+        let join = async || {
+            let token = ctx.provider.valid_token().await?;
+            let client = client.with_access_token(token)?;
+            Ok::<_, CliError>(client.join(room, options.clone()).await)
+        };
+        session = tokio::select! {
+            joined = rejoiner.rejoin(ctx, lost, join) => joined?,
+            _ = &mut stop => return Ok(()),
+        };
     }
-    result
 }
 
-fn announce(printer: &Printer, session: &silicon_stream::Session) {
+/// How following a session ended.
+enum End {
+    /// Listening is over.
+    Stop(CliResult<()>),
+    /// The connection was lost, for this reason: join again.
+    Lost(CliError),
+}
+
+/// Prints what arrives in one session until it ends or `--count` frames were printed.
+async fn follow(
+    ctx: &Ctx,
+    args: &ListenArgs,
+    printer: &Printer,
+    session: &mut Session,
+    frames: &mut u64,
+) -> End {
+    let mut renewer = Renewer::start(ctx.provider.clone(), session.handle(), ctx.json);
+    loop {
+        let event = tokio::select! {
+            event = session.next_event() => event,
+            e = renewer.failed() => return End::Stop(Err(e)),
+        };
+        let printed = match event {
+            Some(Event::Frame {
+                track,
+                seq,
+                payload,
+            }) => {
+                if !args.tracks.is_empty() && !args.tracks.contains(&track.name) {
+                    continue;
+                }
+                let printed = printer.frame(&track, seq, &payload);
+                if printed.is_ok() {
+                    *frames += 1;
+                    if args.count.is_some_and(|n| *frames >= n) {
+                        return End::Stop(Ok(()));
+                    }
+                }
+                printed
+            }
+            Some(Event::Closed(reason @ CloseReason::Lost { .. })) => {
+                return End::Lost(CliError::from_close(reason));
+            }
+            Some(Event::Closed(reason)) => return End::Stop(closed(printer, reason)),
+            None => return End::Stop(Ok(())),
+            Some(other) => printer.on_event(other),
+        };
+        if let Err(e) = printed {
+            return End::Stop(output::stdout_failed(&e));
+        }
+    }
+}
+
+fn announce(printer: &Printer, session: &Session) {
     let members = session.members();
     let tracks = session.tracks();
     let room = session.room();
