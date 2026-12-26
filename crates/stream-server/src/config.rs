@@ -187,7 +187,7 @@ pub struct Config {
     #[arg(long, env = "STREAM_MAX_CONNECTIONS", default_value_t = DEFAULT_MAX_CONNECTIONS)]
     pub max_connections: u32,
 
-    /// Lossy queue per listener, in frames (when full, new lossy frames are dropped).
+    /// Lossy queue per listener, in frames (when full, the oldest ones are dropped).
     #[arg(long, env = "STREAM_LOSSY_QUEUE_FRAMES", default_value_t = DEFAULT_LOSSY_QUEUE_FRAMES)]
     pub lossy_queue_frames: usize,
 
@@ -442,7 +442,8 @@ mod tests {
         assert_eq!(c.accounts_app_secret.as_ref().unwrap().expose(), "sa_app_x");
         let d = Config::default();
         assert_eq!(d.max_members, DEFAULT_MAX_MEMBERS);
-        assert_eq!(d.max_sessions_per_account, 64);
+        assert_eq!(d.max_sessions_per_account, 200);
+        assert!(d.max_sessions_per_account < d.max_members);
         assert_eq!(d.max_connections, 10_000);
         let caps = Config::try_parse_from([
             "stream-server",

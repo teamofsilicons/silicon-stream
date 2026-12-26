@@ -2,7 +2,7 @@
 
 /**
  * "/streams": every room you own or that names you, laid out as Silicon Accounts lays out its Silicons page: the page
- * bar with New room, then a section per group, cards three to a row. The busiest MAX_LIVE rooms are watched live.
+ * bar with New room, then a section per group, cards three to a row. The cards on screen are live.
  */
 import { Plus } from "lucide-react";
 import { Alert } from "@teamofsilicons/silicon-ui/alert";
@@ -18,15 +18,12 @@ import { NotificationOptIn } from "./invite";
 import { RoomCard } from "./room-card";
 import styles from "./home.module.css";
 
-const MAX_LIVE = 24;
-
 const busy = (room: Room) => memberCount(room.live) + trackCount(room.live);
 
 export function StreamsHome() {
   const { rooms, roomsError, openNewRoom, account } = useStreams();
   usePageTitle("Streams");
   const sorted = [...(rooms ?? [])].sort((a, b) => busy(b) - busy(a) || b.created_at.localeCompare(a.created_at));
-  const watched = new Set(sorted.slice(0, MAX_LIVE));
   const isYours = (room: Room) => !room.organization && room.owner.uuid === account.uuid;
   const groups = [
     { title: "Your rooms", rooms: sorted.filter(isYours) },
@@ -67,11 +64,10 @@ export function StreamsHome() {
           <section key={group.title} className={styles.group} aria-label={group.title}>
             <h2 className={styles.groupTitle}>{group.title}<Badge size="sm">{group.rooms.length}</Badge></h2>
             <ul className={styles.cards}>
-              {group.rooms.map(room => <li key={room.id}><RoomCard room={room} watch={watched.has(room)} /></li>)}
+              {group.rooms.map(room => <li key={room.id}><RoomCard room={room} /></li>)}
             </ul>
           </section>
         ))}
-        {sorted.length > MAX_LIVE ? <p className={styles.more}>The {MAX_LIVE} busiest rooms are live here. Open any other to watch it.</p> : null}
         <NotificationOptIn />
       </Page>
     </>

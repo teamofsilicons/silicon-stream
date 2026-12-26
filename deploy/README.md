@@ -73,8 +73,9 @@ Frames are never stored.
   `/etc/silicon-stream/stream.env`), the Accounts app secret in `/etc/silicon-stream/secret.env`
   (root:stream 0640, fetched from Secrets Manager `silicon-stream/production/runtime` at install;
   never in command text or logs). Room configurations persist in
-  `/var/lib/silicon-stream/rooms.json`. `STREAM_MAX_CONNECTIONS=2000` and `MemoryMax=700M` keep the
-  1 GiB host safe.
+  `/var/lib/silicon-stream/rooms.json`. `STREAM_MAX_CONNECTIONS=3000` and `MemoryMax=700M` keep the
+  1 GiB host safe: an idle WebSocket viewer takes about 140 KB (Caddy 115, stream-server 23), an
+  idle QUIC session about 58 KB (measured on macOS).
 - **Certificate sync** (`certsync.py`, `silicon-stream-certsync.{service,path,timer}`): copies
   Caddy's newest certificate and key for the host to `/etc/silicon-stream/tls/` (root:stream 0640,
   atomic, only on change) when Caddy writes them, and every 6 hours as a backstop. stream-server

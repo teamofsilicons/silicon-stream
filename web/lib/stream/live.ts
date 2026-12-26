@@ -1,7 +1,8 @@
 /**
  * Every room the streams pages are watching: one RoomSession per room, shared by the home's tile and the room's own
  * page, so moving between them never leaves and rejoins. Each room keeps what arrived since the page opened (nothing
- * is stored anywhere else): the latest frames, who is here, the open tracks and a frame-rate history.
+ * is stored anywhere else): the latest frames, who is here, the open tracks and a frame-rate history. A room nobody can
+ * see right now (a tile scrolled away, a hidden tab) keeps all that but is not connected.
  *
  * Changes are batched to one notification per animation frame, so a busy lossy track (video, audio) cannot make React
  * render per frame, and the frames that arrive in between join the list together. Snapshots are new objects, for
@@ -45,18 +46,23 @@ const MAX_ITEMS = 400;
 const MAX_IMAGES = 12;
 const MAX_WAITING = 64;
 const BUCKET_MS = 5_000;
+/** How long a room outlives its last viewer: scrolling past, or going from a tile to its page, does not rejoin. */
+const GRACE_MS = 5_000;
 export const BUCKETS = 24;
 
 interface Entry {
   data: LiveRoom;
   members: Map<string, Member>;
   tracks: Map<number, TrackInfo>;
-  session: RoomSession;
+  /** null while nobody needs the room live. */
+  session: RoomSession | null;
   listeners: Set<() => void>;
   bucketStart: number;
   /** Arrived since the last notification, not in `data` yet. */
   arrived: Item[];
+  /** Components showing the room, and how many of them need it live. */
   users: number;
+  viewers: number;
 }
 
 let counter = 0;
@@ -103,24 +109,22 @@ class LiveStore {
   private scheduled = false;
   private ticker: ReturnType<typeof setInterval> | null = null;
 
-  /** Starts watching a room (counted: release() as often as watch()). */
-  watch(id: string): void {
-    const existing = this.entries.get(id);
-    if (existing) {
-      existing.users += 1;
-      return;
+  /** Starts watching a room, connected while anyone asks for it live (counted: release() as often as watch()). */
+  watch(id: string, live: boolean): void {
+    let entry = this.entries.get(id);
+    if (!entry) {
+      entry = { data: empty(id), members: new Map(), tracks: new Map(), listeners: new Set(), bucketStart: performance.now(), arrived: [], users: 0, viewers: 0, session: null };
+      this.entries.set(id, entry);
+      this.ensureTicker();
     }
-    const entry: Entry = {
-      data: empty(id),
-      members: new Map(),
-      tracks: new Map(),
-      listeners: new Set(),
-      bucketStart: performance.now(),
-      arrived: [],
-      users: 1,
-      session: null as unknown as RoomSession,
-    };
-    entry.session = new RoomSession(id, {
+    entry.users += 1;
+    if (!live) return;
+    entry.viewers += 1;
+    entry.session ??= this.connect(id, entry);
+  }
+
+  private connect(id: string, entry: Entry): RoomSession {
+    return new RoomSession(id, {
       state: (state, detail) => this.update(id, data => ({ ...data, state, detail: detail ?? (state === "live" ? null : data.detail) })),
       welcome: welcome => {
         entry.members = new Map(welcome.members.map(member => [member.session, member]));
@@ -153,30 +157,31 @@ class LiveStore {
       },
       accessChanged: canSend => this.update(id, data => ({ ...data, canSend })),
       frame: frame => this.push(id, entry, { n: ++counter, wall: Date.now(), track: frame.track, shown: show(frame), size: frame.payload.length, mine: false }),
-    });
-    this.entries.set(id, entry);
-    entry.session.start();
-    this.ensureTicker();
+    }).start();
   }
 
-  /** Stops watching (the session leaves once nobody watches). */
-  release(id: string): void {
+  /** Stops watching: the session leaves once nobody needs it live, and the room is forgotten once nobody shows it. */
+  release(id: string, live: boolean): void {
     const entry = this.entries.get(id);
     if (!entry) return;
     entry.users -= 1;
-    if (entry.users > 0) return;
-    // A moment's grace: going from a tile to its room page releases and watches again in one render.
+    if (live) entry.viewers -= 1;
     setTimeout(() => {
-      const still = this.entries.get(id);
-      if (!still || still.users > 0) return;
-      still.session.stop();
-      for (const item of [...still.data.items, ...still.arrived]) forget(item);
+      if (this.entries.get(id) !== entry) return;
+      if (!entry.viewers && entry.session) {
+        entry.session.stop();
+        entry.session = null;
+        // Not over, only unwatched: it joins again when someone looks.
+        this.update(id, data => ({ ...data, state: "connecting", session: null }));
+      }
+      if (entry.users) return;
+      for (const item of [...entry.data.items, ...entry.arrived]) forget(item);
       this.entries.delete(id);
       if (!this.entries.size && this.ticker) {
         clearInterval(this.ticker);
         this.ticker = null;
       }
-    }, 2_000);
+    }, GRACE_MS);
   }
 
   subscribe(id: string, listener: () => void): () => void {

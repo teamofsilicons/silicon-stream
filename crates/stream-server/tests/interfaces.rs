@@ -11,7 +11,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use common::{ALICE, BOB, CAROL, MALLORY, TestServer};
 use reqwest::Method;
 use serde_json::{Value, json};
-use silicon_stream_proto::{KickReason, ServerMsg};
+use silicon_stream_proto::{ClientMsg, KickReason, ServerMsg};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -171,11 +171,21 @@ async fn organization_grants_and_current_membership_reach_http_ws_and_quic() {
 
 #[tokio::test]
 async fn interface_bearer_requires_current_account_access_and_public_contract() {
-    let server = TestServer::start().await;
+    let server = TestServer::start_with(|c| c.authority_interval = Duration::from_secs(2)).await;
     let (_, spec) = server.api(Method::GET, "/openapi.json", None, None).await;
     assert_eq!(spec["openapi"], "3.1.0");
     assert!(spec["paths"]["/v1/rooms/{room}/invitations"]["post"].is_object());
-    assert_eq!(server.get("/v1/me", &ALICE).await.0, 200);
+    // However many requests bring a token, Accounts is asked about it once...
+    let token = server.token(&ALICE);
+    let me = || server.api(Method::GET, "/v1/me", Some(&token), None);
+    let burst = futures::future::join_all((0..8).map(|_| me())).await;
+    assert!(burst.iter().all(|(status, _)| *status == 200));
+    assert_eq!(server.accounts.introspections(), 1);
+    // ...and again after half the check interval, so a refusal counts by then.
+    server.accounts.introspection(Some(json!({"active":false})));
+    assert_eq!(me().await.0, 200);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert_eq!(me().await.0, 401);
     for introspection in [
         json!({"active":false}),
         json!({"active":true,"client_id":"another-app","sub":ALICE.uuid,"token_type":"access_token"}),
@@ -183,7 +193,7 @@ async fn interface_bearer_requires_current_account_access_and_public_contract() 
         json!({"active":true,"client_id":"silicon-stream","sub":ALICE.uuid,"token_type":"refresh_token"}),
     ] {
         server.accounts.introspection(Some(introspection));
-        assert_eq!(server.get("/v1/me", &ALICE).await.0, 401);
+        assert_eq!(me().await.0, 401);
     }
     server.stop().await;
 }
@@ -260,4 +270,43 @@ async fn contact_proofs_limit_each_address_book_and_rank_across_pages() {
     assert!(image.bytes().await.unwrap().starts_with(b"\x89PNG"));
     server.stop().await;
     fixture.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sessions_outlive_an_accounts_outage_but_not_a_refusal() {
+    let server =
+        TestServer::start_with(|c| c.authority_interval = Duration::from_millis(100)).await;
+    let room = server
+        .create_room(&ALICE, json!({"join":{"mode":"everyone"}}))
+        .await;
+    let mut quic = server.quic(&ALICE, room.id).await;
+    let mut ws = server.ws(&BOB, room.id).await;
+
+    server.accounts.introspection_down(true);
+    let asked = server.accounts.introspections();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        server.accounts.introspections() > asked + 1,
+        "nothing was checked"
+    );
+    quic.send_msg(&ClientMsg::Ping { n: 1 }).await;
+    ws.send_msg(&ClientMsg::Ping { n: 1 }).await;
+    let pong = |msg: &ServerMsg| matches!(msg, ServerMsg::Pong { n: 1 });
+    quic.wait_for("pong over QUIC", pong).await;
+    ws.wait_for("pong over WebSocket", pong).await;
+
+    server.accounts.introspection(Some(json!({"active":false})));
+    server.accounts.introspection_down(false);
+    let kicked = |msg: &ServerMsg| {
+        matches!(
+            msg,
+            ServerMsg::Kicked {
+                reason: KickReason::Unauthorized,
+                ..
+            }
+        )
+    };
+    quic.wait_for("kick over QUIC", kicked).await;
+    ws.wait_for("kick over WebSocket", kicked).await;
+    server.stop().await;
 }

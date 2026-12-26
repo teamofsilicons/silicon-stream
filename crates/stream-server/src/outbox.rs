@@ -9,8 +9,8 @@
 //!   listener sees `track_opened`, then the track's frames, then `track_closed`). Reliable
 //!   bytes are capped; going over kicks the listener `too_slow`. Control messages are capped
 //!   by count with the same consequence.
-//! - **lossy**: capped by frames and bytes; when full, new lossy frames are dropped and
-//!   counted.
+//! - **lossy**: capped by frames, bytes and age ([`LOSSY_MAX_AGE`]); when full, the oldest
+//!   lossy frames make room for the new one. Drops are counted.
 //!
 //! A QUIC listener can stop (`STOP_SENDING`) a reliable track's stream to stop receiving that
 //! track: the writer then calls [`Outbox::refuse`], queued frames of the track are dropped
@@ -20,6 +20,7 @@
 //! refcount, never the data.
 
 use std::collections::{HashSet, VecDeque};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use silicon_stream_proto::{KickReason, ServerMsg};
@@ -30,6 +31,8 @@ use crate::sync::lock;
 
 /// Most control messages waiting for one session before it counts as too slow.
 pub const MAX_QUEUED_CONTROL: usize = 1024;
+/// A lossy frame that waited longer than this is dropped rather than sent.
+pub const LOSSY_MAX_AGE: Duration = Duration::from_secs(1);
 
 /// The encoding a session's writer sends frames in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +87,7 @@ pub enum Item {
 pub struct Lossy {
     /// QUIC: `[track][seq][payload]`; WebSocket: the whole binary message.
     pub data: Bytes,
+    queued: Instant,
 }
 
 /// What the writer should do next.
@@ -102,8 +106,6 @@ pub enum Next {
 pub enum Push {
     /// Queued for the writer.
     Queued,
-    /// Lossy queue full: dropped (and counted).
-    Dropped,
     /// The listener refused this reliable track (it stopped the track's stream).
     Refused,
     /// The session is closing (or was just kicked `too_slow` by this push).
@@ -195,21 +197,25 @@ impl Outbox {
         Push::Queued
     }
 
-    /// Queues a lossy frame, or drops it when the lossy queue is full.
+    /// Queues a lossy frame, dropping the oldest ones when the lossy queue is full.
     pub fn push_lossy(&self, data: Bytes) -> Push {
         let mut s = lock(&self.state);
         if s.close.is_some() {
             return Push::Closed;
         }
         let len = data.len();
-        let full = s.lossy.len() >= self.limits.lossy_frames
-            || (!s.lossy.is_empty() && s.lossy_bytes + len > self.limits.lossy_bytes);
-        if full {
+        while !s.lossy.is_empty()
+            && (s.lossy.len() >= self.limits.lossy_frames
+                || s.lossy_bytes + len > self.limits.lossy_bytes)
+        {
+            s.take_lossy();
             s.dropped += 1;
-            return Push::Dropped;
         }
         s.lossy_bytes += len;
-        s.lossy.push_back(Lossy { data });
+        s.lossy.push_back(Lossy {
+            data,
+            queued: Instant::now(),
+        });
         drop(s);
         self.lossy_ready.notify_one();
         Push::Queued
@@ -261,7 +267,7 @@ impl Outbox {
         self.closed.cancelled()
     }
 
-    /// Lossy frames dropped so far because the queue was full.
+    /// Lossy frames dropped so far because the listener was too slow for them.
     pub fn dropped(&self) -> u64 {
         lock(&self.state).dropped
     }
@@ -319,7 +325,9 @@ impl Outbox {
             !front_is_control && !s.lossy.is_empty() && (s.lossy_turn || s.ordered.is_empty());
         if take_lossy {
             s.lossy_turn = false;
-            return s.pop_lossy();
+            if let Some(next) = s.pop_lossy() {
+                return Some(next);
+            }
         }
         s.pop_ordered()
     }
@@ -342,10 +350,21 @@ impl Outbox {
 }
 
 impl State {
-    fn pop_lossy(&mut self) -> Option<Next> {
+    fn take_lossy(&mut self) -> Option<Lossy> {
         let item = self.lossy.pop_front()?;
         self.lossy_bytes -= item.data.len();
-        Some(Next::Lossy(item))
+        Some(item)
+    }
+
+    /// The oldest lossy frame still worth sending; the ones before it are dropped.
+    fn pop_lossy(&mut self) -> Option<Next> {
+        while let Some(item) = self.take_lossy() {
+            if item.queued.elapsed() <= LOSSY_MAX_AGE {
+                return Some(Next::Lossy(item));
+            }
+            self.dropped += 1;
+        }
+        None
     }
 
     fn pop_ordered(&mut self) -> Option<Next> {
@@ -390,14 +409,47 @@ mod tests {
     }
 
     #[test]
-    fn lossy_drops_when_full() {
+    fn full_lossy_queue_drops_the_oldest() {
         let o = Outbox::new(Wire::Quic, limits());
-        assert_eq!(o.push_lossy(Bytes::from_static(b"12345678")), Push::Queued);
-        assert_eq!(o.push_lossy(Bytes::from_static(b"123")), Push::Dropped);
-        assert_eq!(o.push_lossy(Bytes::from_static(b"12")), Push::Queued);
-        assert_eq!(o.push_lossy(Bytes::from_static(b"")), Push::Dropped);
+        // Over the byte limit, then over the frame limit.
+        for frame in ["12345678", "123", "12", ""] {
+            assert_eq!(o.push_lossy(frame.into()), Push::Queued);
+        }
         assert_eq!(o.dropped(), 2);
+        assert!(matches!(next_now(&o), Some(Next::Lossy(l)) if &l.data[..] == b"12"));
+        assert!(matches!(next_now(&o), Some(Next::Lossy(l)) if l.data.is_empty()));
+        // A frame larger than the limit still fits an empty queue.
+        assert_eq!(o.push_lossy("0123456789ab".into()), Push::Queued);
+        assert!(matches!(next_now(&o), Some(Next::Lossy(_))));
+        assert_eq!(lock(&o.state).lossy_bytes, 0);
         assert!(o.close_reason().is_none());
+    }
+
+    #[test]
+    fn old_lossy_frames_are_skipped_and_hold_nothing_back() {
+        let o = Outbox::new(Wire::Ws, limits());
+        let age = |o: &Outbox| {
+            for item in &mut lock(&o.state).lossy {
+                item.queued -= LOSSY_MAX_AGE * 2;
+            }
+        };
+        o.push_lossy("old".into());
+        age(&o);
+        o.push_lossy("new".into());
+        assert!(matches!(next_now(&o), Some(Next::Lossy(l)) if &l.data[..] == b"new"));
+        // Lossy has the turn, but only old frames: the reliable frame goes at once.
+        o.push_reliable(1, "r1".into());
+        o.push_reliable(1, "r2".into());
+        o.push_lossy("old".into());
+        age(&o);
+        for _ in 0..2 {
+            assert!(matches!(
+                next_now(&o),
+                Some(Next::Item(Item::Reliable { .. }))
+            ));
+        }
+        assert_eq!(o.dropped(), 2);
+        assert!(o.is_empty());
     }
 
     #[test]

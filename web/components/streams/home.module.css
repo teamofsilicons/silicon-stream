@@ -43,7 +43,6 @@
 .first { --sq-r: var(--radius-container); --sq-fill: var(--canvas); display: grid; gap: var(--space-group); padding: var(--space-block); background: var(--sq-fill); }
 .firstTitle { font: var(--h1); letter-spacing: var(--h1-tracking); }
 .firstLine { max-width: 60ch; margin-bottom: var(--space-related); color: var(--text-secondary); }
-.more { color: var(--text-muted); font: var(--small); letter-spacing: var(--small-tracking); }
 
 @media (prefers-reduced-motion: reduce) { .card { transition: none; } }
 @supports not (color: color-mix(in oklab, red, blue)) { .art { background: var(--surface-muted); } }

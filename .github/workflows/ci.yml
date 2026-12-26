@@ -133,5 +133,4 @@ jobs:
         with:
           workspaces: demos/codex-live
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # Add --locked once the branch deps/accounts-client, which updates this lock file, is merged.
-      - run: cargo check
+      - run: cargo check --locked

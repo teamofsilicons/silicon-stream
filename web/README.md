@@ -30,6 +30,7 @@ uses [Silicon UI](https://ui.teamofsilicons.com).
    `lib/stream/api.ts`, live rooms over WebSocket in `lib/stream/session.ts`. The live connection renews
    its token before it expires and reconnects by itself.
 6. `lib/stream/live.ts` keeps one connection per watched room, shared by the room's card and its page.
+   A card is connected only while it is on screen in a visible tab. An open room page stays connected.
 
 The screens are in `components/`: `landing`, `shell` (sidebar and navigation) and `streams`.
 
@@ -75,7 +76,8 @@ waits in the browser tab's session storage, so that a retry sends the same one.
 
 ## Things that surprise people
 
-- **Watching a room makes you a visible member of it.** Only the 24 busiest rooms are live on `/streams`.
+- **Watching a room makes you a visible member of it.** On `/streams` that is every room whose
+  card is on screen. A card that scrolls away keeps what it last showed.
 - **There is no history.** A page shows what happens from the moment it opened.
 - **Changing `SESSION_SECRET` signs everybody out.**
 - **An invitation that Ting accepted is not a join.** Look at who is in the room.
