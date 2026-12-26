@@ -176,7 +176,8 @@ A room the caller may not join answers `404 not_found`, exactly like a room that
   once; a new one beyond that gets `503 server_busy` and is closed.
 - When the server answers before it has read the whole request body (`401`, `404`, `413` and
   others), the answer says `Connection: close`, and the connection ends. Send the next request on
-  a new one.
+  a new one. The server still reads up to 2 MiB of the body for up to 2 s, so that a client that
+  is writing gets the answer.
 - When the server stops, it takes no new connections and finishes the requests that are running,
   for up to 24 s. What it can't do any more, like a frame for a room it has closed, answers
   `503 server_shutdown` and changes nothing; try again in a moment. It never answers `404` or an

@@ -41,6 +41,7 @@ use uuid::Uuid;
 use crate::accounts::{AuthError, Identity, LookupError};
 use crate::cluster::Place;
 use crate::hub::Hub;
+use crate::listener::Unread;
 use crate::live::{HttpSend, LiveRoom, NO_SUCH_ROOM, NOT_HOME, Refusal};
 use crate::pass_http::PassedOn;
 use crate::place::counts;
@@ -193,15 +194,19 @@ impl std::error::Error for BodyTimeout {}
 ///
 /// An answer that comes before the whole body was read (401, 404, 413 and others) says
 /// `Connection: close`: hyper closes the connection after it, but does not say so, and a client
-/// that uses it again would lose its next request.
+/// that uses it again would lose its next request. The listener reads the rest ([`Unread`]).
 async fn body_deadline(State(hub): Shared, req: Request, next: Next) -> Response {
     if axum::body::HttpBody::is_end_stream(req.body()) {
         return next.run(req).await;
     }
+    let unread = req.extensions().get::<Unread>().cloned();
     let read = Arc::new(AtomicBool::new(false));
     let req = req.map(|body| deadline_body(body, hub.config.http_body_timeout, read.clone()));
     let mut response = next.run(req).await;
     if !read.load(Ordering::Acquire) {
+        if let Some(unread) = unread {
+            unread.set();
+        }
         response
             .headers_mut()
             .insert(header::CONNECTION, HeaderValue::from_static("close"));

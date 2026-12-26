@@ -805,6 +805,29 @@ async fn slow_request_bodies_are_answered_408() {
     t.stop().await;
 }
 
+/// An answer that comes while the client is still writing reaches it, every time: the server
+/// reads the rest before it closes the connection. Otherwise the system resets it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_is_still_writing_gets_its_answer() {
+    let t = TestServer::start().await;
+    let room = t.create_room(&ALICE, json!({})).await;
+    let too_big = vec![0; silicon_stream_proto::DEFAULT_MAX_FRAME_BYTES as usize + 1];
+    for n in 0..50 {
+        // The owner is told that the frame is too large, and a stranger that there is no room.
+        for (user, status, code) in [
+            (&ALICE, StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"),
+            (&MALLORY, StatusCode::NOT_FOUND, "not_found"),
+        ] {
+            let sent = t
+                .http_send(user, room.id, "track=big", None, too_big.clone())
+                .await;
+            assert_eq!(sent.0, status, "{n}: {}", sent.1);
+            assert_eq!(sent.1["error"]["code"], code, "{n}");
+        }
+    }
+    t.stop().await;
+}
+
 /// Plain HTTP connections are capped (`max_http_connections`, counted apart from QUIC and
 /// WebSocket): over the cap, a connection gets 503 `server_busy` and is closed (SECU-2).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
