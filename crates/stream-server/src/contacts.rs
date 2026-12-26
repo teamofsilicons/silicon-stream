@@ -91,7 +91,7 @@ impl Contacts {
         let subject = bearer(headers).ok_or_else(unavailable)?;
         let key = (Sha256::digest(subject.as_bytes()).into(), scope);
         let slot = crate::sync::lock(&self.proofs)
-            .get_or_insert_mut(key, || Arc::default())
+            .get_or_insert_mut(key, Arc::default)
             .clone();
         let mut cached = slot.lock().await;
         if let Some((proof, until)) = &*cached
