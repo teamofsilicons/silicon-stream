@@ -1,9 +1,17 @@
 # Codex Live
 
+Last updated: 2026-12-26
+
+## What this is
+
 A small demo of [Silicon Stream](../../README.md): a web page where you message Codex and watch
 **everything** it does, live, from the moment you hit send to the moment the turn completes.
 That covers its replies, the commands it runs and their output, the files it changes, and the end
 with duration and tokens. Codex runs through [silicon omni](https://omni.teamofsilicons.com/).
+You run it on your own machine. It is a Cargo project of its own, not part of the workspace, and it has
+no automated tests.
+
+## How it works
 
 ```
  browser ──WebSocket──▶ Silicon Stream room "codex-live" ◀──QUIC── codex-live bridge ──▶ omni ──▶ Codex
@@ -38,12 +46,12 @@ You need:
 
 Sign in with a short-lived token piped in (no STK stored anywhere; the bridge lives on refreshes
 after that), or put `ACCOUNTS_SILICON` and `ACCOUNTS_STK` in the env file (then keep it `chmod 600`).
-Production, as si:saket-agents, watched from stream.teamofsilicons.com by c:saket:
+Against production, watched from stream.teamofsilicons.com by `c:you`:
 
 ```sh
 printf '%s\n' ACCOUNTS_URL=https://accounts.teamofsilicons.com \
-  STREAM_API_URL=https://api.stream.teamofsilicons.com STREAM_VIEWERS=c:saket > ~/codex-live.env
-silicon-accounts --home ~/.config/silicon/agent/home login --app silicon-stream -q \
+  STREAM_API_URL=https://api.stream.teamofsilicons.com STREAM_VIEWERS=c:you > ~/codex-live.env
+silicon-accounts login --app silicon-stream -q \
   | demos/codex-live/run.sh ~/codex-live.env --release --slt-stdin
 ```
 
@@ -62,18 +70,29 @@ demos/codex-live/run.sh ~/codex-live.env      # add --release for an optimized b
 open http://127.0.0.1:8790/
 ```
 
-| Variable | Default | |
+## Settings and addresses
+
+They are read in `Config::from_env` in `src/main.rs`, which also holds the default addresses. `run.sh`
+passes on only the names it knows from the env file.
+
+| Setting | Default | What it does |
 |---|---|---|
-| `ACCOUNTS_SILICON`, `ACCOUNTS_STK` | none | the bridge's Silicon; without them, pipe a short-lived token into `--slt-stdin` |
+| `ACCOUNTS_SILICON`, `ACCOUNTS_STK` | none | the bridge's Silicon and its STK (secret); without them, pipe a short-lived token into `--slt-stdin` |
 | `STREAM_VIEWERS` | none | who besides the bridge may join (comma separated c:/si: ids). **They can message Codex**, which runs commands on this machine: name only accounts you trust |
 | `ACCOUNTS_URL` | `https://accounts.teamofsilicons.com` | Silicon Accounts |
 | `STREAM_API_URL` | `http://127.0.0.1:8780` | Silicon Stream |
+| `ACCOUNTS_APP_ID` | `silicon-stream` | Stream's app id, if a local stack uses another one |
 | `STREAM_CA_CERT` | none | CA to trust, for a dev server's certificate |
 | `CODEX_KEY` | `fast` | omni model key: `fast`, `code`, `general`, … |
 | `CODEX_CWD` | `~/.omni/cwd/codex-live` | where Codex works |
 | `DEMO_ADDR` | `127.0.0.1:8790` | where the page is served (loopback only) |
 
-## Good to know (it's a demo)
+## Where data is kept
+
+The bridge saves nothing: its sign-in is only in memory. Files that Codex makes stay in `CODEX_CWD`. What
+omni and Codex keep themselves is up to them.
+
+## Things that surprise people
 
 - **Codex runs with full permissions in `CODEX_CWD`.** omni runs every provider that way. Point
   it at a folder you don't mind Codex changing.
@@ -89,17 +108,4 @@ open http://127.0.0.1:8790/
   that fails for good cannot be recovered: start it again with a fresh token.
 - **Conversations:** each bridge run starts a new omni conversation (`codex-live-<unix time>`).
   Within a run, Codex remembers earlier turns.
-- **Reconnects:** the bridge and the page reconnect after a Stream server restart (about 2 s on
-  this machine). Frames sent while they're away are gone, by design.
-
-## Tested
-
-On macOS against the local Stream dev server and an isolated Silicon Accounts stack, with Codex
-(`gpt-6.1-sol`) through omni 0.10.2, driving the real page in headless Chromium:
-
-- A "write fib.py, run it" turn showed: sent +0.002 s, bridge received +0.007 s, Codex started
-  +0.056 s, its plan, a command and its output, the file it created (diff), running it, the
-  answer, and completed +5.55 s (12,090 tokens).
-- A follow-up sent mid-turn was injected 31 ms later and answered in the same turn.
-- Dark mode, and a Stream server restart with the page open: back in 1.8 s, and the next turn
-  worked.
+- **Reconnects:** the bridge and the page reconnect after a Stream server restart. Frames sent while they're away are gone, by design.

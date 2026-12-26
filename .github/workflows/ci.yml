@@ -1,0 +1,137 @@
+# Runs every check of this repository. It only reads the code: it holds no secret and deploys nothing.
+name: ci
+
+# For now, a person starts these checks by hand. `pull_request` and `push` to `main` get switched on later.
+# Both inputs are empty then, and every job runs in full.
+on:
+  workflow_dispatch:
+    inputs:
+      part:
+        description: Which job to run
+        type: choice
+        default: all
+        options: [all, rust-lint, rust-test, web, deploy-scripts, demo]
+      web_tests:
+        description: Run the website's tests too, not only its typecheck and build
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# A new run on a branch cancels that branch's older run of the same part. Runs on main always finish.
+concurrency:
+  group: ci-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}-${{ inputs.part }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-lint:
+    name: Rust lint
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 'rust-lint' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+        with:
+          toolchain: "1.98"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  rust-test:
+    name: Rust tests
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 'rust-test' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # `cargo test --workspace` builds this program before any test runs. Naming it here makes the CLI's
+      # end-to-end tests fail if it is missing; without the name they would skip themselves and pass.
+      STREAM_SERVER_BIN: ${{ github.workspace }}/target/debug/stream-server
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+        with:
+          toolchain: "1.98"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test --workspace --locked
+
+  web:
+    name: Website
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 'web' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: web/package.json # its packageManager field names the pnpm version
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      # An empty web_tests is not 'false', so the tests run then too.
+      - run: pnpm test
+        if: ${{ format('{0}', inputs.web_tests) != 'false' }}
+      - run: pnpm build
+      - run: pnpm exec playwright install --with-deps chromium --only-shell
+        if: ${{ format('{0}', inputs.web_tests) != 'false' }}
+      # The built site in a real browser, with made-up accounts and rooms on this machine only.
+      - run: pnpm test:invitations
+        if: ${{ format('{0}', inputs.web_tests) != 'false' }}
+
+  deploy-scripts:
+    name: Deploy scripts and HTTP contract
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 'deploy-scripts' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Sends nothing to AWS. As root, because one test checks a file's owner and skips itself otherwise.
+      - run: sudo python3 -m unittest discover -s deploy -p 'test_*.py' -v
+      - name: docs/openapi.json is what scripts/openapi.py writes
+        run: |
+          python3 scripts/openapi.py
+          git diff --exit-code -- docs/openapi.json
+
+  demo:
+    name: Demo codex-live
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 'demo' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: demos/codex-live
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+        with:
+          toolchain: "1.98"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: demos/codex-live
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Add --locked once the branch deps/accounts-client, which updates this lock file, is merged.
+      - run: cargo check
