@@ -271,7 +271,7 @@ Each value can be set as an environment variable or as the matching flag
 |---|---|---|
 | `DATABASE_URL` | | Postgres, where rooms are kept: `postgres://user:password@host/database`. Required unless `STREAM_DEV=1`; run `stream-server migrate` first |
 | `STREAM_DATABASE_CONNECTIONS` | 5 | most connections to Postgres |
-| `STREAM_COPY_SECRET` | | with it, several copies of the server prove to each other that they are copies; at least 32 random characters. Required with `DATABASE_URL` |
+| `STREAM_COPY_SECRET` | | with it, several copies of the server prove to each other that they are copies; at least 32 random characters without a comma (`openssl rand -hex 32`). To change it, set `new,old` for a while: the first one signs, both are accepted. Required with `DATABASE_URL` |
 | `POD_IP` | found out by itself | this copy's own address, where other copies reach it |
 | `STREAM_OWNERSHIP_SECONDS` | 8 | how long a copy owns its rooms after it last heard from Postgres. When a copy dies, its rooms can start elsewhere after this time |
 | `STREAM_DRAIN_SECONDS` | 600 | how long a stopping copy waits for open tracks, while another copy is there |
