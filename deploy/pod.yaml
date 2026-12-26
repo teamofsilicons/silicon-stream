@@ -58,7 +58,8 @@ live_connections: true
 # Copies pass live connections on to each other, so they have to reach each other on these ports.
 peers: { tcp: [8080], udp: [8781] }
 # A copy that is alone waits for no stream when it stops: nobody else could take the room, and everybody would only be
-# away for longer. With two copies this becomes 630: STREAM_DRAIN_SECONDS, and a moment to say goodbye.
+# away for longer. With two copies this becomes 660: STREAM_DRAIN_SECONDS (600), up to 20 for the last rooms, and about
+# 12 to end.
 stop_seconds: 30
 jobs: []
 # One file with the settings of all rooms. `/server move-data --from <file>` copies it into Postgres.

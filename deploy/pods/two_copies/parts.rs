@@ -1187,7 +1187,8 @@ pub async fn listen() {
     let world = new_world(&DRAIN).await;
     let room = world.open_room(&ALICE, Door::Front).await;
     let client = |args: &[&str]| {
-        let mut command = tokio::process::Command::new("silicon-stream");
+        // The whole path: without PATH the system doesn't look in this folder.
+        let mut command = tokio::process::Command::new("/usr/local/bin/silicon-stream");
         command
             .args(args)
             .env_clear()
