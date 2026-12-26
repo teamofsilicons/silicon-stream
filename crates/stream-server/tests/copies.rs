@@ -403,8 +403,6 @@ async fn a_stranger_never_starts_a_room() {
             }
         }
         // Signed in, but without access: the room is not there for them.
-        let ws = t.ws(&MALLORY, everyone);
-        drop(ws);
         let hidden = t.ws_hello(&t.token(&MALLORY), private, private).await;
         assert!(is_kicked(&hidden.first, KickReason::NotFound));
         let (status, _) = t
