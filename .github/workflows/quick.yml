@@ -1,4 +1,4 @@
-# Temporary, for the work on next/pods: compiles and tests only the server, and writes the errors on the run's
+# Temporary, for the work on next/pods: compiles everything, tests the server, and writes the errors on the run's
 # page as annotations, which can be read without signing in. Goes away before the merge.
 name: quick
 
@@ -46,7 +46,7 @@ jobs:
         id: compiles
         run: |
           set -o pipefail
-          cargo clippy --locked -p silicon-stream-server --all-targets 2>&1 | tee "$RUNNER_TEMP/compile.log"
+          cargo clippy --locked --workspace --all-targets 2>&1 | tee "$RUNNER_TEMP/compile.log"
 
       - name: Server tests, with Postgres
         env:

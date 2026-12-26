@@ -41,7 +41,7 @@ tokio = { workspace = true, features = ["full"] }
 # For tests/e2e.rs: mint EdDSA access tokens a real stream-server accepts.
 ed25519-dalek.workspace = true
 jsonwebtoken.workspace = true
-# For tests/listen.rs: a small stand-in for the server that ends sessions the way a restart does.
+# For tests/rejoin.rs: a small stand-in for the server that ends sessions the way a restart does.
 quinn.workspace = true
 rcgen.workspace = true
 # For deploy/pods/two_copies.rs: viewers and senders on a WebSocket.

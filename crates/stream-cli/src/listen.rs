@@ -182,7 +182,7 @@ pub async fn listen(ctx: &Ctx, args: ListenArgs) -> CliResult<()> {
     let stop = stop_signal();
     tokio::pin!(stop);
     let mut frames = 0u64;
-    let mut rejoiner = Rejoiner::new();
+    let mut rejoiner = Rejoiner::listening();
     loop {
         announce(&printer, &session);
         let end = tokio::select! {
