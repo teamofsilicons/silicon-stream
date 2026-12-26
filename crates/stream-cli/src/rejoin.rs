@@ -189,7 +189,7 @@ mod tests {
         // Tries go on until five minutes after the loss, not longer.
         let mut now = start;
         let mut trouble = Trouble::new(start);
-        let mut tries = 0;
+        let mut tries = 0u32;
         while let Some(pause) = trouble.pause(now, 7919 * u64::from(tries)) {
             now += pause;
             tries += 1;
