@@ -360,7 +360,7 @@ pub struct Database {
 }
 
 /// What the copies of one test prove to each other with.
-pub const COPY_SECRET: &str = "a made-up secret for tests, long enough";
+pub const COPY_SECRET: &str = "a-made-up-secret-for-tests-that-is-long-enough";
 
 impl Database {
     /// `None`, with a message, when there is no Postgres to test with.

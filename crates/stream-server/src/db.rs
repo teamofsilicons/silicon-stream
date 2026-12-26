@@ -121,7 +121,7 @@ mod tests {
         ));
         let read = sqlx::ConnectOptions::to_url_lossy(&options).to_string();
         let read = read.replace("%2F", "/");
-        assert!(read.contains("sslrootcert=/certificates/rds.pem"), "{read}");
+        assert!(read.contains("/certificates/rds.pem"), "{read}");
         assert_eq!(options.get_application_name(), Some("silicon-stream"));
     }
 

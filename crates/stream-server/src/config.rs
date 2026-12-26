@@ -534,7 +534,11 @@ mod tests {
     fn without_quic_its_settings_are_not_needed() {
         let on = Config {
             database_url: Some(DatabaseUrl::new("postgres://stream@localhost/stream")),
-            copy_secret: Some("a made-up secret for tests, long enough".parse().unwrap()),
+            copy_secret: Some(
+                "a-made-up-secret-for-tests-that-is-long-enough"
+                    .parse()
+                    .unwrap(),
+            ),
             ..Config::default()
         };
         assert!(on.quic && on.validate().is_err());
