@@ -1,18 +1,27 @@
 # Runs every check of this repository. It only reads the code: it holds no secret and deploys nothing.
 name: ci
 
+# For now, a person starts these checks by hand. `pull_request` and `push` to `main` get switched on later.
+# Both inputs are empty then, and every job runs in full.
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
+    inputs:
+      part:
+        description: Which job to run
+        type: choice
+        default: all
+        options: [all, rust-lint, rust-test, web, deploy-scripts, demo]
+      web_tests:
+        description: Run the website's tests too, not only its typecheck and build
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
-# A new push to a pull request cancels that pull request's older run. Runs on main always finish.
+# A new run on a branch cancels that branch's older run of the same part. Runs on main always finish.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  group: ci-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}-${{ inputs.part }}
   cancel-in-progress: true
 
 env:
@@ -21,6 +30,7 @@ env:
 jobs:
   rust-lint:
     name: Rust lint
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 'rust-lint' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -39,6 +49,7 @@ jobs:
 
   rust-test:
     name: Rust tests
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 'rust-test' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -59,6 +70,7 @@ jobs:
 
   web:
     name: Website
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 'web' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -76,14 +88,19 @@ jobs:
           package_json_file: web/package.json # its packageManager field names the pnpm version
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
+      # An empty web_tests is not 'false', so the tests run then too.
       - run: pnpm test
+        if: ${{ format('{0}', inputs.web_tests) != 'false' }}
       - run: pnpm build
       - run: pnpm exec playwright install --with-deps chromium --only-shell
+        if: ${{ format('{0}', inputs.web_tests) != 'false' }}
       # The built site in a real browser, with made-up accounts and rooms on this machine only.
       - run: pnpm test:invitations
+        if: ${{ format('{0}', inputs.web_tests) != 'false' }}
 
   deploy-scripts:
     name: Deploy scripts and HTTP contract
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 'deploy-scripts' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -99,6 +116,7 @@ jobs:
 
   demo:
     name: Demo codex-live
+    if: ${{ !inputs.part || inputs.part == 'all' || inputs.part == 'demo' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:

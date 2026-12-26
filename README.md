@@ -36,7 +36,7 @@ udd/understanding.md    product understanding
 demos/codex-live/       demo: watch Codex work live in a web page (Stream + silicon omni)
 web/                    stream.teamofsilicons.com: the landing page and every stream you can watch, live
 deploy/                 the production server (api.stream.teamofsilicons.com): stack, install, DNS
-.github/                the checks GitHub runs on every pull request and on `main`
+.github/                the checks GitHub runs when someone starts them
 ```
 
 The CLI binary is `silicon-stream`, not `stream`, because ImageMagick already ships a
@@ -52,10 +52,11 @@ cargo test --workspace         # unit, protocol-doc, server, client, CLI and end
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-GitHub runs these checks on every pull request and on `main` (`.github/workflows/ci.yml`), together with
-`cargo fmt --all --check`, the website's checks and browser test, the deploy scripts' tests, a check that
-`docs/openapi.json` is what `scripts/openapi.py` writes, and a compile check of `demos/codex-live`. They
-use no secret and deploy nothing.
+GitHub can run these checks too (`.github/workflows/ci.yml`), together with `cargo fmt --all --check`, the
+website's checks and browser test, the deploy scripts' tests, a check that `docs/openapi.json` is what
+`scripts/openapi.py` writes, and a compile check of `demos/codex-live`. For now they start only by hand:
+`gh workflow run ci.yml --ref BRANCH`, with `-f part=web` to run one part. They use no secret and deploy
+nothing.
 
 None of the tests touch the network. The server and client tests run the real server in
 process against a fake Silicon Accounts (`crates/stream-server/tests/common`). There are
