@@ -174,6 +174,9 @@ A room the caller may not join answers `404 not_found`, exactly like a room that
   connection is closed otherwise. A request body must arrive in full within 30 s, otherwise the
   request answers `408 invalid_request`. A server holds at most 10000 plain HTTP connections at
   once; a new one beyond that gets `503 server_busy` and is closed.
+- When the server answers before it has read the whole request body (`401`, `404`, `413` and
+  others), the answer says `Connection: close`, and the connection ends. Send the next request on
+  a new one.
 - While the server shuts down, room calls (`/v1/rooms…`) answer `503 server_shutdown` and
   change nothing (rooms are kept); try again in a moment. They never answer `404` or an empty
   list for that reason.

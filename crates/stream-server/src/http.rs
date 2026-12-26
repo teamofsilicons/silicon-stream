@@ -11,6 +11,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -20,7 +21,7 @@ use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -129,15 +130,14 @@ pub fn router(hub: Arc<Hub>) -> Router {
                 let mut response = next.run(request).await;
                 if hub.cluster.as_ref().is_some_and(|c| c.is_draining()) {
                     // This copy is stopping: the next request should go to another one.
-                    response.headers_mut().insert(
-                        header::CONNECTION,
-                        axum::http::HeaderValue::from_static("close"),
-                    );
+                    response
+                        .headers_mut()
+                        .insert(header::CONNECTION, HeaderValue::from_static("close"));
                 }
                 if private {
                     response.headers_mut().insert(
                         header::CACHE_CONTROL,
-                        axum::http::HeaderValue::from_static("private, no-store"),
+                        HeaderValue::from_static("private, no-store"),
                     );
                 }
                 response
@@ -188,30 +188,43 @@ impl std::error::Error for BodyTimeout {}
 /// Gives the request body (if it has one) a deadline of `http_body_timeout` for arriving
 /// in full; past it, reading the body fails with [`BodyTimeout`]. A stalled or trickled
 /// upload then cannot hold a connection and a task for ever.
+///
+/// An answer that comes before the whole body was read (401, 404, 413 and others) says
+/// `Connection: close`: hyper closes the connection after it, but does not say so, and a client
+/// that uses it again would lose its next request.
 async fn body_deadline(State(hub): Shared, req: Request, next: Next) -> Response {
-    let limit = hub.config.http_body_timeout;
-    let req = req.map(|body| {
-        if axum::body::HttpBody::is_end_stream(&body) {
-            body
-        } else {
-            deadline_body(body, limit)
-        }
-    });
-    next.run(req).await
+    if axum::body::HttpBody::is_end_stream(req.body()) {
+        return next.run(req).await;
+    }
+    let read = Arc::new(AtomicBool::new(false));
+    let req = req.map(|body| deadline_body(body, hub.config.http_body_timeout, read.clone()));
+    let mut response = next.run(req).await;
+    if !read.load(Ordering::Acquire) {
+        response
+            .headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    }
+    response
 }
 
-fn deadline_body(body: Body, limit: Duration) -> Body {
+/// `read` becomes true when the body has been read to its end.
+fn deadline_body(body: Body, limit: Duration, read: Arc<AtomicBool>) -> Body {
     let deadline = Box::pin(tokio::time::sleep(limit));
-    let timed = futures::stream::unfold(
-        Some((body.into_data_stream(), deadline)),
-        move |state| async move {
+    let timed = futures::stream::unfold(Some((body.into_data_stream(), deadline)), move |state| {
+        let read = read.clone();
+        async move {
             let (mut data, mut deadline) = state?;
             tokio::select! {
-                chunk = data.next() => chunk.map(|chunk| (chunk, Some((data, deadline)))),
+                chunk = data.next() => {
+                    if chunk.is_none() {
+                        read.store(true, Ordering::Release);
+                    }
+                    chunk.map(|chunk| (chunk, Some((data, deadline))))
+                }
                 () = &mut deadline => Some((Err(axum::Error::new(BodyTimeout(limit))), None)),
             }
-        },
-    );
+        }
+    });
     Body::from_stream(timed)
 }
 

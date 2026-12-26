@@ -614,6 +614,37 @@ async fn documented_method_and_body_size_errors() {
     );
 }
 
+/// The server closes a connection when it answers before it has read the whole body. Clients
+/// have to know, or their next request on that connection is lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_before_the_body_was_read_says_that_the_connection_ends() {
+    let t = TestServer::start().await;
+    let room = t.create_room(&ALICE, json!({})).await.id;
+    let (create, send) = (
+        format!("{}/v1/rooms", t.base),
+        format!("{}/v1/rooms/{room}/send?track=x", t.base),
+    );
+    let ask = async |url: &str, token: &str, body: String| {
+        let request = t.http.post(url).bearer_auth(token);
+        let request = request.header("content-type", "application/json");
+        let answer = request.body(body).send().await.unwrap();
+        let said = answer.headers().get("connection").cloned();
+        (answer.status().as_u16(), said.is_some_and(|v| v == "close"))
+    };
+    let (alice, mallory) = (t.token(&ALICE), t.token(&MALLORY));
+    let large = "x".repeat(300 * 1024);
+    for _ in 0..5 {
+        // Not read: too large, nobody's token, somebody else's room.
+        assert_eq!(ask(&create, &alice, large.clone()).await, (413, true));
+        assert_eq!(ask(&create, "nonsense", large.clone()).await, (401, true));
+        assert_eq!(ask(&send, &mallory, large.clone()).await, (404, true));
+        // Read: the connection goes on, whatever the answer is.
+        assert_eq!(ask(&create, &alice, "{".to_owned()).await, (400, false));
+        assert_eq!(ask(&send, &alice, large.clone()).await, (202, false));
+    }
+    t.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn missing_app_credentials_fail_closed() {
     let t = TestServer::start_with(|c| c.accounts_app_secret = None).await;
