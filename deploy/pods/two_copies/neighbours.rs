@@ -344,9 +344,19 @@ async fn list_contacts(
         Ok(me) => me,
         Err(refused) => return refused,
     };
-    let number = |key: &str, default: usize| q.get(key).map_or(Ok(default), |v| v.parse());
-    let (Ok(offset), Ok(limit @ 1..=100)) = (number("offset", 0), number("limit", 50)) else {
-        return refuse(StatusCode::BAD_REQUEST, "invalid_page");
+    // The rules of the real Contacts (`paging` in its api.rs): too much is no mistake, it gets less.
+    let number = |key: &str, default: i64| q.get(key).map_or(Ok(default), |v| v.parse::<i64>());
+    let (Ok(offset), Ok(limit)) = (number("offset", 0), number("limit", 100)) else {
+        // Not an error in the usual form: the web framework answers this one by itself.
+        return (
+            StatusCode::BAD_REQUEST,
+            "Failed to deserialize query string",
+        )
+            .into_response();
+    };
+    let limit = limit.clamp(1, 200);
+    let Ok(skip) = usize::try_from(offset) else {
+        return refuse(StatusCode::UNPROCESSABLE_ENTITY, "invalid_page");
     };
     let all: Vec<Value> = {
         let books = s.contacts.lock().expect("contacts");
@@ -356,7 +366,7 @@ async fn list_contacts(
             .map(|(_, row)| row.clone())
             .collect()
     };
-    let items: Vec<&Value> = all.iter().skip(offset).take(limit).collect();
+    let items: Vec<&Value> = all.iter().skip(skip).take(limit as usize).collect();
     Json(json!({"items": items, "total": all.len(), "offset": offset, "limit": limit}))
         .into_response()
 }

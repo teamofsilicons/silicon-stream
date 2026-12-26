@@ -83,6 +83,20 @@ rooms and neighbours in it are made up.
 | `STREAM_IMAGE` | Test this image, don't build one |
 | `STREAM_PARTS_AT_ONCE` | How many parts run side by side (4) |
 
+### What it measured
+
+One copy, on GitHub's ARM Linux, on 2026-12-26:
+
+| What | Result |
+|---|---|
+| Update: until frames arrive again | 0.2 seconds with WebSocket, 0.3 with QUIC |
+| Crash: until frames arrive again | 8 seconds with both |
+| Crash: until an open QUIC connection notices it | 10 seconds |
+| Memory of a copy with nothing to do | 2.6 MiB |
+| Size of the image | 53 MB |
+
+The test starts the new copy at once, on the same computer. In a pod, add the time it takes to start one.
+
 ## Move the rooms of the old server
 
 The old server keeps the settings of all rooms in one file, `rooms.json`. This copies them into Postgres:
