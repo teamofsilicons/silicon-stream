@@ -1,6 +1,6 @@
 # Build a Silicon Stream frontend
 
-Use `https://api.stream.teamofsilicons.com`. Add **silicon-stream** to the interface’s app IDs. After the account signs in, use `apps["silicon-stream"].access_token`. This API powers the Stream website and works from an independent browser origin. See the [OpenAPI contract](https://api.stream.teamofsilicons.com/openapi.json) and [wire protocol](https://api.stream.teamofsilicons.com/v1/protocol.md).
+Use `https://backend.stream.teamofsilicons.com`. Add **silicon-stream** to the interface’s app IDs. After the account signs in, use `apps["silicon-stream"].access_token`. This API powers the Stream website and works from an independent browser origin. See the [OpenAPI contract](https://backend.stream.teamofsilicons.com/openapi.json) and [wire protocol](https://backend.stream.teamofsilicons.com/v1/protocol.md).
 
 ## Sign in and open a room
 
@@ -8,7 +8,7 @@ Each HTTP request needs the Stream bearer except health, metadata, notification 
 
 ```js
 const access = signIn.apps["silicon-stream"].access_token;
-const api = "https://api.stream.teamofsilicons.com";
+const api = "https://backend.stream.teamofsilicons.com";
 async function stream(path, method = "GET", body) {
   const response = await fetch(api + path, {
     method, credentials: "omit",
@@ -38,7 +38,7 @@ ws.onmessage = ({data}) => {
 
 A new personal room has an owner-only join rule. Its owner may always send. `GET /v1/rooms/{room}` returns the room, current members and open tracks. Lists and mutation responses return counts. `PATCH` changes settings immediately. `DELETE` closes all sessions and returns 204. Rooms have no frame history. Room lists return all matches in one response. Use `include=shared` to discover named personal rooms and organization rooms visible through current membership.
 
-For a one-shot frame, send raw bytes with `POST /v1/rooms/{room}/send?track=chat&mode=reliable` and the frame’s content type. A typical 202 response is `{"delivered_to":1,"track":2}`. It counts receiving connections. For continuous publishing, send `open_track`, wait for the matching `track_opened`, then send binary frames. WebSocket frames use kind (1 byte), track ID (4 bytes, big-endian), sequence (4 bytes, big-endian) and payload. The [protocol](https://api.stream.teamofsilicons.com/v1/protocol.md) specifies both modes, track closure, keepalives, reauthentication, room events, QUIC and reconnect behavior.
+For a one-shot frame, send raw bytes with `POST /v1/rooms/{room}/send?track=chat&mode=reliable` and the frame’s content type. A typical 202 response is `{"delivered_to":1,"track":2}`. It counts receiving connections. For continuous publishing, send `open_track`, wait for the matching `track_opened`, then send binary frames. WebSocket frames use kind (1 byte), track ID (4 bytes, big-endian), sequence (4 bytes, big-endian) and payload. The [protocol](https://backend.stream.teamofsilicons.com/v1/protocol.md) specifies both modes, track closure, keepalives, reauthentication, room events, QUIC and reconnect behavior.
 
 ## People and Contacts
 

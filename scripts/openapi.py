@@ -4,7 +4,9 @@
 Change the contract here, not in the JSON file, then run: python3 scripts/openapi.py
 """
 import json
+import re
 from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1]
 def ref(s): return {'$ref':'#/components/schemas/'+s}
 def obj(props,required=None): return {'type':'object','properties':props,'required':list(props) if required is None else required}
 def arr(v,**kw): return dict(type='array',items=v,**kw)
@@ -28,7 +30,7 @@ schemas={
  'RoomInput':obj(write_room,[]),'Member':obj({**acct,'session':uuid,'can_send':boolean,'receive':boolean,'via':via}),
  'Track':obj(dict(id=number,name=string,mode=mode,content_type=opt(string),session=uuid,sender=ref('Account'),via=via)),
  'Room':obj(dict(id=uuid,name=string,owner=ref('Account'),organization=opt(ref('OrganizationRoom')),join=ref('Rule'),send=ref('Rule'),created_at=timestamp,updated_at=timestamp,live={'oneOf':[obj(dict(members=number,tracks=number)),obj(dict(members=arr(ref('Member')),tracks=arr(ref('Track'))))]}),['id','name','owner','join','send','created_at','updated_at','live']),
- 'Meta':obj(dict(app_id=string,version=string,accounts_url=string,ws_path=string,quic=obj(dict(host=string,port=number,alpn=string)),limits=obj({k:number for k in ('max_frame_bytes','max_tracks_per_session','max_members','max_rooms_per_owner')}))),
+ 'Meta':obj(dict(app_id=string,version=string,accounts_url=string,ws_path=string,quic=obj(dict(host=string,port=number,alpn=string,enabled=boolean)),limits=obj({k:number for k in ('max_frame_bytes','max_tracks_per_session','max_members','max_rooms_per_owner')}))),
  'Person':obj({**acct,'name':string,'account_name':string,'pfp_url':opt(string),'photo_id':opt(uuid),'trust':integer(0,255)}),
  'ContactInput':obj({'id':string,**contact},['id','name','trust']),
  'Contact':obj({'uuid':key,**contact,'account':obj(profile,['uuid','id','kind']),'blocked':boolean},['uuid','name','trust','account']),
@@ -39,7 +41,7 @@ schemas={
  'InviteReceipt':obj(dict(request_id=uuid,notification={'anyOf':[ref('TeamReceipt'),ref('TingReceipt')]})),
  'NotificationInfo':info,'ErrorDetail':obj(dict(code=string,message=string,hint=string),['code','message']),'Error':obj(dict(error=ref('ErrorDetail')))
 }
-api='https://api.stream.teamofsilicons.com'; guide=api+'/v1/interface.md'
+api=re.search(r'STREAM_BACKEND_URL: &str = "([^"]+)"',(ROOT/'crates/stream-proto/src/endpoints.rs').read_text())[1]; guide=api+'/v1/interface.md'
 paths={}
 def param(name,s,in_='query',required=False):
  return dict(name=name,schema=s,required=required or in_=='path',**{'in':in_})
@@ -75,4 +77,4 @@ op('/v1/notifications','get','notificationInfo','Discover the Ting invitation ty
 op('/v1/notifications/enable','post','enableInvitations','Enable Ting invitations for this account',opaque)
 op(rp+'/invitations','post','invite','Send an account, receiver or team invitation via Ting',ref('InviteReceipt'),body=ref('Invitation'),params=[room])
 data={'openapi':'3.1.0','info':{'title':'Silicon Stream','version':'1','description':'Use the access token for silicon-stream issued by Accounts to your Interface. Browser requests use bearer authentication and credentials: omit. No webhook is required for Ting.'},'servers':[{'url':api}],'externalDocs':{'url':guide},'security':[{'streamBearer':[]}],'paths':paths,'components':{'securitySchemes':{'streamBearer':{'type':'http','scheme':'bearer','bearerFormat':'JWT'}},'schemas':schemas}}
-(Path(__file__).resolve().parents[1]/'docs/openapi.json').write_text(json.dumps(data,indent=2,ensure_ascii=False)+'\n')
+(ROOT/'docs/openapi.json').write_text(json.dumps(data,indent=2,ensure_ascii=False)+'\n')

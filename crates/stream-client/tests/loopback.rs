@@ -180,6 +180,7 @@ impl Fake {
                 host: "localhost".into(),
                 port: quic_port,
                 alpn: ALPN_STR.into(),
+                enabled: true,
             },
             ws_path: WS_PATH.into(),
             accounts_url: "http://127.0.0.1:9".into(),

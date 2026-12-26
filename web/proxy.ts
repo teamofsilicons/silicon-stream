@@ -18,7 +18,7 @@ import { clearSession, clientHeaders, readSession, sealSession, sessionCookieNam
 const isDev = process.env.NODE_ENV === "development";
 
 function streamOrigins(env: ServerEnv): string {
-  const api = new URL(env.streamApiUrl);
+  const api = new URL(env.streamBackendUrl);
   return `${api.origin} ${api.protocol === "https:" ? "wss:" : "ws:"}//${api.host}`;
 }
 

@@ -209,7 +209,7 @@ impl Default for ServerLimits {
     }
 }
 
-/// Where to reach the QUIC endpoint: `{"host","port","alpn"}`.
+/// Where to reach the QUIC endpoint: `{"host","port","alpn","enabled"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuicInfo {
     /// Host name to connect to (also the TLS server name).
@@ -218,10 +218,18 @@ pub struct QuicInfo {
     pub port: u16,
     /// ALPN, `silicon-stream/1`.
     pub alpn: String,
+    /// Whether the server takes QUIC at all. If not, the host is a name that never resolves:
+    /// use the WebSocket. An answer without this field comes from an older server, which does.
+    #[serde(default = "enabled")]
+    pub enabled: bool,
+}
+
+fn enabled() -> bool {
+    true
 }
 
 /// `GET /v1/meta`:
-/// `{"app_id":"silicon-stream","version","quic":{host,port,alpn},"ws_path","accounts_url","limits"}`.
+/// `{"app_id":"silicon-stream","version","quic":{host,port,alpn,enabled},"ws_path","accounts_url","limits"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Meta {
     /// Always `stream`.
@@ -232,7 +240,8 @@ pub struct Meta {
     pub quic: QuicInfo,
     /// WebSocket path template, `/v1/rooms/{room}/ws`.
     pub ws_path: String,
-    /// Silicon Accounts URL tokens must come from.
+    /// The Silicon Accounts tokens must come from: its service address, where to sign in with
+    /// the API and refresh.
     pub accounts_url: String,
     /// Server-wide limits.
     pub limits: ServerLimits,
@@ -640,20 +649,27 @@ mod tests {
                 host: "localhost".into(),
                 port: 8781,
                 alpn: crate::ALPN_STR.into(),
+                enabled: true,
             },
             ws_path: crate::WS_PATH.into(),
-            accounts_url: "https://accounts.teamofsilicons.com".into(),
+            accounts_url: crate::endpoints::ACCOUNTS_BACKEND_URL.into(),
             limits: ServerLimits::default(),
         };
         round_trip(
             &meta,
             json!({
                 "app_id": "silicon-stream", "version": "0.1.0",
-                "quic": {"host": "localhost", "port": 8781, "alpn": "silicon-stream/1"},
+                "quic": {"host": "localhost", "port": 8781, "alpn": "silicon-stream/1", "enabled": true},
                 "ws_path": "/v1/rooms/{room}/ws",
-                "accounts_url": "https://accounts.teamofsilicons.com",
+                "accounts_url": "https://backend.accounts.teamofsilicons.com",
                 "limits": {"max_frame_bytes": 1048576, "max_tracks_per_session": 32, "max_members": 256, "max_rooms_per_owner": 200}
             }),
+        );
+        let old = json!({"host": "localhost", "port": 8781, "alpn": "silicon-stream/1"});
+        assert_eq!(
+            serde_json::from_value::<QuicInfo>(old).unwrap(),
+            meta.quic,
+            "a server from before the field takes QUIC"
         );
         assert_eq!(ServerLimits::default().session(), Limits::default());
         round_trip(

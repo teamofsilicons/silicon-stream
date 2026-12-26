@@ -7,6 +7,7 @@ use std::sync::Arc;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::{Json, Router, routing::get};
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use silicon_stream_proto::AccountUuid;
@@ -14,9 +15,11 @@ use silicon_stream_proto::{AccountRef, AccountSelector, RoomLive, Token, parse_a
 use uuid::Uuid;
 
 use crate::accounts::Identity;
+use crate::cluster::Place;
 use crate::contacts::{Result, invalid, unavailable};
-use crate::http::{Failure, joinable};
+use crate::http::{Failure, joinable, joinable_elsewhere, room_id};
 use crate::hub::Hub;
+use crate::pass_http::room_at;
 
 pub fn routes() -> Router<Arc<Hub>> {
     Router::new()
@@ -217,6 +220,10 @@ struct Search {
     limit: Option<usize>,
 }
 
+/// Rooms on other copies whose members are asked for at once, and at most.
+const ROOMS_AT_ONCE: usize = 8;
+const MOST_ROOMS_ELSEWHERE: usize = 64;
+
 // Only gather identities that this caller could already see through the room API.
 async fn participants(
     hub: &Hub,
@@ -224,45 +231,69 @@ async fn participants(
     current_room: Option<&str>,
 ) -> Result<HashMap<AccountUuid, Person>> {
     let me = identity.account.uuid;
-    let mut rooms = hub.rooms.owned_by(&me);
-    rooms.extend(hub.rooms.shared_with(&me));
-    let specific = if let Some(room) = current_room {
-        Some(joinable(hub, room, identity).await?)
-    } else {
-        None
-    };
-    if let Some((room, _, _)) = &specific {
-        rooms.push(room.clone());
-    }
     let mut people = HashMap::new();
     let mut named = HashSet::new();
-    for room in rooms {
-        let Some((config, _)) = room.config_versioned() else {
-            continue;
-        };
-        if !config
-            .access(
-                me,
-                specific
-                    .as_ref()
-                    .filter(|(r, _, _)| r.id() == room.id())
-                    .and_then(|(_, _, m)| m.as_ref()),
-            )
-            .read
-        {
+    let mut elsewhere = Vec::new();
+    let mut here = Vec::new();
+    if let Some(raw) = current_room {
+        match joinable(hub, raw, identity).await {
+            Ok(found) => {
+                named.extend(found.config.accounts());
+                here.extend(found.room);
+            }
+            Err(e) if e.is_moved() => {
+                let config = joinable_elsewhere(hub, room_id(raw)?, identity).await?;
+                named.extend(config.accounts());
+                elsewhere.push(config.id);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let mut rooms = hub.owned_by(&me).await?;
+    rooms.extend(hub.shared_with(&me).await?);
+    for (config, members, _) in rooms {
+        if !config.access(me, None).read {
             continue;
         }
         named.extend(config.accounts());
-        if let RoomLive::Full { members, .. } = room.live_full() {
+        match hub.rooms.get(&config.id).filter(|room| room.is_open()) {
+            Some(room) => here.push(room),
+            None if members > 0 => elsewhere.push(config.id),
+            None => {}
+        }
+    }
+    let mut seen = |live: RoomLive| {
+        if let RoomLive::Full { members, .. } = live {
             for member in members {
                 people.insert(member.uuid, Person::from(member.account()));
             }
         }
+    };
+    for room in here {
+        seen(room.live_full());
     }
+    elsewhere.truncate(MOST_ROOMS_ELSEWHERE);
+    let mut found = futures::stream::iter(elsewhere)
+        .map(|id| live_elsewhere(hub, identity, id))
+        .buffer_unordered(ROOMS_AT_ONCE);
+    while let Some(live) = found.next().await {
+        live.into_iter().for_each(&mut seen);
+    }
+    drop(found);
     for (uuid, account) in hub.accounts.current(named).await {
         people.entry(uuid).or_insert_with(|| Person::from(account));
     }
     Ok(people)
+}
+
+/// Who is in a room that another copy runs; nobody if that copy does not answer.
+async fn live_elsewhere(hub: &Hub, identity: &Identity, id: Uuid) -> Option<RoomLive> {
+    let cluster = hub.cluster.as_ref()?;
+    match cluster.find(id).await.ok()? {
+        Place::Here(room) => Some(room.live_full()),
+        Place::Elsewhere(route) => Some(room_at(cluster, &route, identity, id).await?.live),
+        Place::Nowhere(_) | Place::NoRoom => None,
+    }
 }
 
 async fn search(

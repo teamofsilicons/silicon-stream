@@ -1,5 +1,6 @@
-//! Silicon Accounts: access-token verification against the cached JWKS, rule-entry
-//! resolution (id → uuid) and current-id lookups (uuid → id), cached for five minutes.
+//! Silicon Accounts: access-token verification against the cached keys and issuer (both read
+//! from its `/.well-known/openid-configuration`), rule-entry resolution (id → uuid) and
+//! current-id lookups (uuid → id), cached for five minutes.
 //!
 //! Pattern: `silicon-calc/crates/calc-api/src/accounts.rs`. Locks here are std locks held
 //! only for map operations, never across an `.await`; JWKS fetches are serialized by an
@@ -10,6 +11,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use anyhow::Context;
 use futures::StreamExt;
 use lru::LruCache;
 use sha2::{Digest, Sha256};
@@ -21,7 +23,7 @@ use silicon_stream_proto::AccountUuid as Uuid;
 use silicon_stream_proto::{ACCOUNT_CACHE_TTL, AccountKind, AccountRef, AccountSelector};
 use time::OffsetDateTime;
 
-use crate::config::{AppSecret, Config};
+use crate::config::{AppSecret, Config, check_private};
 use crate::sync::{lock, read, write};
 
 const CACHE_CAPACITY: usize = 20_000;
@@ -79,6 +81,8 @@ pub enum LookupError {
 
 #[derive(Default)]
 struct KeySet {
+    /// What makes a token Silicon Accounts' own: the keys that sign it, and the issuer it names
+    /// ([`Jwks::issuer`]). That is a name Accounts publishes, not the address it is called at.
     keys: Option<Arc<Jwks>>,
     fetched: Option<Instant>,
     failed: Option<Instant>,
@@ -104,9 +108,9 @@ enum Asked {
 /// The Silicon Accounts side of the server.
 pub struct Accounts {
     client: AccountsClient,
+    http: reqwest::Client,
     app_id: String,
     secret: Option<AppSecret>,
-    issuer: String,
     refetch_interval: Duration,
     jwks: RwLock<KeySet>,
     fetching: tokio::sync::Mutex<()>,
@@ -119,24 +123,28 @@ pub struct Accounts {
 }
 
 impl Accounts {
-    /// Builds the client for `ACCOUNTS_URL`. No network call happens here: the JWKS is
-    /// fetched on first use, so the server starts even when Accounts is unreachable.
+    /// Builds the client for `SILICON_ACCOUNTS_BACKEND_URL`. No network call happens here: the
+    /// issuer and keys are fetched on first use, so the server starts even when Accounts is
+    /// unreachable.
     pub fn new(config: &Config) -> anyhow::Result<Self> {
         let client = AccountsClient::builder()
-            .base_url(config.accounts_url.trim())
-            .allow_insecure_http(config.accounts_allow_http)
+            .base_url(config.accounts())
             .user_agent(format!("silicon-stream-server/{}", crate::VERSION))
             .timeout(Duration::from_secs(10))
             .connect_timeout(Duration::from_secs(3))
             .max_retries(1)
             .build()
-            .map_err(|e| anyhow::anyhow!("ACCOUNTS_URL: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("SILICON_ACCOUNTS_BACKEND_URL: {e}"))?;
         let capacity = NonZeroUsize::new(CACHE_CAPACITY).unwrap_or(NonZeroUsize::MIN);
         Ok(Self {
             client,
+            http: reqwest::Client::builder()
+                .timeout(Duration::from_secs(10))
+                .connect_timeout(Duration::from_secs(3))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?,
             app_id: config.accounts_app_id.trim().to_owned(),
             secret: config.accounts_app_secret.clone(),
-            issuer: config.issuer(),
             refetch_interval: config.jwks_refetch_interval,
             jwks: RwLock::new(KeySet::default()),
             fetching: tokio::sync::Mutex::new(()),
@@ -148,9 +156,9 @@ impl Accounts {
     }
 
     /// Verifies an access token: EdDSA signature by a JWKS key, `exp`/`nbf`, `aud` = the app
-    /// id and `iss` = `ACCOUNTS_ISSUER`. An unknown key triggers one JWKS refetch (at most
-    /// every 30 s, `jwks_refetch_interval`), which is how key rotation shows up. Accounts must
-    /// also have confirmed the token within half the `authority_interval` (30 s).
+    /// id and `iss` = the issuer Accounts publishes. An unknown key triggers one JWKS refetch
+    /// (at most every 30 s, `jwks_refetch_interval`), which is how key rotation shows up.
+    /// Accounts must also have confirmed the token within half the `authority_interval` (30 s).
     pub async fn verify(&self, token: &str) -> Result<Identity, AuthError> {
         let token = token.trim();
         if token.is_empty() {
@@ -160,12 +168,13 @@ impl Accounts {
             ));
         }
         let keys = self.keys(false).await?;
+        let fresh;
         let mut options = VerifyOptions::for_app(&self.app_id);
         options.leeway_seconds = 0;
         let claims = match verify_access_token(&keys, token, &options) {
             Ok(claims) => claims,
             Err(e) if is_key_problem(&e) => {
-                let fresh = self.keys(true).await?;
+                fresh = self.keys(true).await?;
                 if Arc::ptr_eq(&fresh, &keys) {
                     return Err(token_error(&e));
                 }
@@ -173,12 +182,6 @@ impl Accounts {
             }
             Err(e) => return Err(token_error(&e)),
         };
-        if claims.iss.trim().trim_end_matches('/') != self.issuer {
-            return Err(AuthError::invalid(
-                format!("The access token was not issued by {}.", self.issuer),
-                "Sign in to the Silicon Accounts instance this server trusts (see GET /v1/meta).",
-            ));
-        }
         let bad_claims = |what: &str| {
             AuthError::invalid(
                 format!("The access token's `{what}` claim is not valid."),
@@ -250,6 +253,22 @@ impl Accounts {
         Ok(self.client.as_app(&self.app_id, secret.expose()))
     }
 
+    /// Reads the issuer and signing keys Silicon Accounts publishes.
+    async fn trusted(&self) -> anyhow::Result<Jwks> {
+        let discovery = self.client.oidc_discovery().await?;
+        let jwks_uri = url::Url::parse(&discovery.jwks_uri)?;
+        check_private(&jwks_uri).with_context(|| format!("jwks_uri is {jwks_uri}"))?;
+        let published: Jwks = self
+            .http
+            .get(jwks_uri)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(Jwks::new(discovery.issuer, published.keys))
+    }
+
     async fn keys(&self, force: bool) -> Result<Arc<Jwks>, AuthError> {
         if !force && let Some(keys) = read(&self.jwks).keys.clone() {
             return Ok(keys);
@@ -275,18 +294,22 @@ impl Accounts {
                 _ => {}
             }
         }
-        match self.client.jwks().await {
-            Ok(jwks) => {
-                let keys = Arc::new(jwks);
+        match self.trusted().await {
+            Ok(trusted) => {
+                let keys = Arc::new(trusted);
                 let mut state = write(&self.jwks);
                 state.keys = Some(keys.clone());
                 state.fetched = Some(Instant::now());
                 state.failed = None;
-                tracing::debug!(keys = keys.keys.len(), "fetched the Silicon Accounts JWKS");
+                tracing::debug!(
+                    issuer = keys.issuer,
+                    keys = keys.keys.len(),
+                    "fetched the Silicon Accounts keys"
+                );
                 Ok(keys)
             }
             Err(e) => {
-                tracing::warn!(error = %e, "fetching the Silicon Accounts JWKS failed");
+                tracing::warn!(error = %format!("{e:#}"), "fetching the Silicon Accounts keys failed");
                 let mut state = write(&self.jwks);
                 state.failed = Some(Instant::now());
                 // A failed forced refresh keeps the old keys (and the refetch interval).

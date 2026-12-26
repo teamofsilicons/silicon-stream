@@ -12,8 +12,9 @@
 #   ACCOUNTS_STK       that Silicon's STK (reaches the bridge only through its environment)
 #   STREAM_VIEWERS     who besides the bridge may join its room, comma separated (c:id, si:id).
 #                      They can watch Codex AND message it, so name only accounts you trust.
-#   ACCOUNTS_URL       Silicon Accounts (default https://accounts.teamofsilicons.com)
-#   STREAM_API_URL     Silicon Stream (default http://127.0.0.1:8780, the local dev server)
+#   SILICON_ACCOUNTS_BACKEND_URL  the Silicon Accounts service (default: production)
+#   SILICON_STREAM_BACKEND_URL    the Silicon Stream service (default http://127.0.0.1:8780, the
+#                      local dev server)
 #   STREAM_CA_CERT     CA certificate to trust, e.g. a dev server's .dev/stream-dev-cert.pem
 #   CODEX_KEY          omni model key: fast (default), code, general, …
 #   CODEX_CWD          where Codex works (default ~/.omni/cwd/codex-live). Codex runs there with
@@ -33,9 +34,9 @@ for arg in "$@"; do
   esac
 done
 
-allowed=" ACCOUNTS_APP_ID ACCOUNTS_SILICON ACCOUNTS_STK ACCOUNTS_URL STREAM_API_URL STREAM_CA_CERT STREAM_VIEWERS CODEX_KEY CODEX_CWD DEMO_ADDR RUST_LOG "
+allowed=" ACCOUNTS_APP_ID ACCOUNTS_SILICON ACCOUNTS_STK SILICON_ACCOUNTS_BACKEND_URL SILICON_STREAM_BACKEND_URL STREAM_CA_CERT STREAM_VIEWERS CODEX_KEY CODEX_CWD DEMO_ADDR RUST_LOG "
 for v in $(compgen -e); do
-  case "$v" in ACCOUNTS_*|STREAM_*|CODEX_*|DEMO_*) unset "$v" ;; esac
+  case "$v" in ACCOUNTS_*|STREAM_*|CODEX_*|DEMO_*|SILICON_*_URL) unset "$v" ;; esac
 done
 while IFS= read -r line || [ -n "$line" ]; do
   line=${line%$'\r'}

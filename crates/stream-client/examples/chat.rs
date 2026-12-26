@@ -3,7 +3,7 @@
 //!
 //! ```sh
 //! export STREAM_TOKEN=…            # a Silicon Accounts access token for the app `silicon-stream`
-//! export STREAM_API_URL=http://127.0.0.1:8780   # optional (default: production)
+//! export SILICON_STREAM_BACKEND_URL=http://127.0.0.1:8780   # optional (default: production)
 //! export STREAM_CA_CERT=./stream-dev-cert.pem   # optional, for a development server
 //! cargo run -p silicon-stream --example chat -- ROOM_ID
 //! cargo run -p silicon-stream --example chat    # creates a room anyone may join
@@ -21,7 +21,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         |_| "set STREAM_TOKEN to a Silicon Accounts access token for the app `silicon-stream`",
     )?;
     let mut builder = StreamClient::builder().access_token(token);
-    if let Ok(url) = std::env::var("STREAM_API_URL") {
+    if let Ok(url) = std::env::var("SILICON_STREAM_BACKEND_URL") {
         builder = builder.api_url(url);
     }
     if let Ok(path) = std::env::var("STREAM_CA_CERT") {

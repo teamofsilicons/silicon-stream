@@ -10,3 +10,4 @@
 __pycache__/
 # deployment records name AWS account resources; the repository is public
 /deploy/verification-*.json
+/.env

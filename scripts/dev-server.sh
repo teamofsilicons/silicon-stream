@@ -6,8 +6,9 @@
 #   scripts/dev-server.sh ENV_FILE [--no-build] [--foreground]
 #
 # ENV_FILE holds KEY=VALUE lines (no shell is run; `export ` prefixes, quotes, # comment lines and
-# trailing ` # comments` on unquoted values are fine). Read keys: ACCOUNTS_URL (required), ACCOUNTS_ISSUER, ACCOUNTS_APP_ID, ACCOUNTS_APP_SECRET,
-# ACCOUNTS_ALLOW_HTTP, STREAM_TING_API_URL, STREAM_PUBLIC_WEB_URL,
+# trailing ` # comments` on unquoted values are fine). Read keys: SILICON_ACCOUNTS_BACKEND_URL
+# (required), DATABASE_URL and STREAM_COPY_SECRET (both or neither), STREAM_QUIC, ACCOUNTS_APP_ID, ACCOUNTS_APP_SECRET, SILICON_TING_BACKEND_URL,
+# SILICON_CONTACTS_BACKEND_URL, SILICON_ORGANIZATIONS_BACKEND_URL, SILICON_STREAM_URL,
 # STREAM_MAX_FRAME_BYTES, STREAM_MAX_MEMBERS, STREAM_MAX_ROOMS_PER_OWNER,
 # STREAM_MAX_TRACKS_PER_SESSION, STREAM_LOSSY_QUEUE_FRAMES, STREAM_LOSSY_QUEUE_BYTES,
 # STREAM_RELIABLE_QUEUE_BYTES, STREAM_WORKER_THREADS, RUST_LOG. Keep it 0600: it holds the app secret, which reaches
@@ -17,7 +18,7 @@
 #   HTTP API + WebSocket   http://127.0.0.1:8780
 #   QUIC (UDP)             127.0.0.1:8781, advertised as localhost:8781
 #   dev certificate        .dev/stream-dev-cert.pem   (trust it: STREAM_CA_CERT / --ca-cert)
-#   room state             .dev/state.json            (rooms survive restarts)
+#   rooms                  in memory, or in Postgres with DATABASE_URL in the env file
 #   log                    .dev/server.log            (appended)
 #   pid                    .dev/server.pid            (scripts/stop-server.sh stops it)
 #
@@ -33,7 +34,6 @@ CLI="$ROOT/target/debug/silicon-stream"
 PID_FILE="$DEV/server.pid"
 LOG="$DEV/server.log"
 CERT="$DEV/stream-dev-cert.pem"
-STATE="$DEV/state.json"
 HTTP_ADDR=127.0.0.1:8780
 QUIC_ADDR=127.0.0.1:8781
 API_URL="http://$HTTP_ADDR"
@@ -83,12 +83,12 @@ if [ "$BUILD" = 1 ]; then
 fi
 [ -x "$BIN" ] || die "$BIN is missing" "run without --no-build, or: cargo build -p silicon-stream-server"
 
-# A clean set of server variables: drop every STREAM_*/ACCOUNTS_* the caller's shell had, then
+# A clean set of server variables: drop every STREAM_*/ACCOUNTS_*/SILICON_*_URL the caller's shell had, then
 # take the allow-listed keys from the env file. Values are taken literally (no expansion).
 for v in $(compgen -e); do
-  case "$v" in STREAM_*|ACCOUNTS_*) unset "$v" ;; esac
+  case "$v" in DATABASE_URL|STREAM_*|ACCOUNTS_*|SILICON_*_URL) unset "$v" ;; esac
 done
-allowed=" ACCOUNTS_URL ACCOUNTS_ISSUER ACCOUNTS_APP_ID ACCOUNTS_APP_SECRET ACCOUNTS_ALLOW_HTTP STREAM_TING_API_URL STREAM_CONTACTS_API_URL STREAM_ORGANIZATIONS_API_URL STREAM_PUBLIC_WEB_URL STREAM_MAX_FRAME_BYTES STREAM_MAX_MEMBERS STREAM_MAX_ROOMS_PER_OWNER STREAM_MAX_TRACKS_PER_SESSION STREAM_LOSSY_QUEUE_FRAMES STREAM_LOSSY_QUEUE_BYTES STREAM_RELIABLE_QUEUE_BYTES STREAM_WORKER_THREADS RUST_LOG "
+allowed=" DATABASE_URL STREAM_COPY_SECRET STREAM_QUIC SILICON_ACCOUNTS_BACKEND_URL ACCOUNTS_APP_ID ACCOUNTS_APP_SECRET SILICON_TING_BACKEND_URL SILICON_CONTACTS_BACKEND_URL SILICON_ORGANIZATIONS_BACKEND_URL SILICON_STREAM_URL STREAM_MAX_FRAME_BYTES STREAM_MAX_MEMBERS STREAM_MAX_ROOMS_PER_OWNER STREAM_MAX_TRACKS_PER_SESSION STREAM_LOSSY_QUEUE_FRAMES STREAM_LOSSY_QUEUE_BYTES STREAM_RELIABLE_QUEUE_BYTES STREAM_WORKER_THREADS RUST_LOG "
 lineno=0
 while IFS= read -r line || [ -n "$line" ]; do
   lineno=$((lineno + 1))
@@ -114,7 +114,7 @@ while IFS= read -r line || [ -n "$line" ]; do
     *) say "warning: ignoring $key from $ENV_FILE (line $lineno)" >&2 ;;
   esac
 done <"$ENV_FILE"
-[ -n "${ACCOUNTS_URL:-}" ] || die "$ENV_FILE does not set ACCOUNTS_URL"
+[ -n "${SILICON_ACCOUNTS_BACKEND_URL:-}" ] || die "$ENV_FILE does not set SILICON_ACCOUNTS_BACKEND_URL"
 [ -n "${ACCOUNTS_APP_SECRET:-}" ] || say "warning: set ACCOUNTS_APP_SECRET to enable authenticated requests via Accounts introspection" >&2
 
 mkdir -p "$DEV"
@@ -124,10 +124,14 @@ export STREAM_HTTP_ADDR="$HTTP_ADDR"
 export STREAM_QUIC_ADDR="$QUIC_ADDR"
 export STREAM_PUBLIC_QUIC_HOST=localhost
 export STREAM_DEV_CERT_OUT="$CERT"
-export STREAM_STATE_FILE="$STATE"
 export RUST_LOG="${RUST_LOG:-info,tower_http=warn,quinn=warn}"
 
-printf '\n==== %s stream-server starting (accounts %s) ====\n' "$(date -u +%FT%TZ)" "$ACCOUNTS_URL" >>"$LOG"
+# Rooms in Postgres: the tables first.
+if [ -n "${DATABASE_URL:-}" ]; then
+  "$BIN" migrate >>"$LOG" 2>&1 || die "the database could not be prepared (see $LOG)"
+fi
+
+printf '\n==== %s stream-server starting (accounts %s) ====\n' "$(date -u +%FT%TZ)" "$SILICON_ACCOUNTS_BACKEND_URL" >>"$LOG"
 
 if [ "$FOREGROUND" = 1 ]; then
   say "running in the foreground (Ctrl-C stops it; log $LOG)"
@@ -155,16 +159,15 @@ cat <<EOF
 
   HTTP API + WebSocket  $API_URL      (GET /healthz, GET /v1/meta)
   QUIC                  localhost:8781 (UDP, ALPN silicon-stream/1)
-  Silicon Accounts      $ACCOUNTS_URL
+  Silicon Accounts      $SILICON_ACCOUNTS_BACKEND_URL
   dev certificate       $CERT
-  room state            $STATE
   log                   $LOG
   stop                  $ROOT/scripts/stop-server.sh
 
 Use the CLI against it (each account in its own SILICON_HOME):
 
-  export STREAM_API_URL=$API_URL
+  export SILICON_STREAM_BACKEND_URL=$API_URL
   export STREAM_CA_CERT=$CERT
-  export ACCOUNTS_URL=$ACCOUNTS_URL
+  export SILICON_ACCOUNTS_BACKEND_URL=$SILICON_ACCOUNTS_BACKEND_URL
   $CLI login status --json
 EOF

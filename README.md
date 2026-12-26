@@ -35,7 +35,7 @@ apps.yaml               Silicon Apps package manifest (the CLI's release package
 udd/understanding.md    product understanding
 demos/codex-live/       demo: watch Codex work live in a web page (Stream + silicon omni)
 web/                    stream.teamofsilicons.com: the landing page and every stream you can watch, live
-deploy/                 the production server (api.stream.teamofsilicons.com): stack, install, DNS
+deploy/                 the production server (backend.stream.teamofsilicons.com): stack, install, DNS
 .github/                the checks GitHub runs when someone starts them
 ```
 
@@ -80,8 +80,7 @@ production accounts.
 1. Write an env file for it and `chmod 600` it, because it holds the app secret:
 
    ```sh
-   ACCOUNTS_URL=http://localhost:8689
-   ACCOUNTS_ISSUER=http://localhost:8689   # the tokens' iss; defaults to ACCOUNTS_URL
+   SILICON_ACCOUNTS_BACKEND_URL=http://localhost:8689   # names its issuer and keys itself
    ACCOUNTS_APP_ID=silicon-stream
    ACCOUNTS_APP_SECRET=sa_app_…            # required for token introspection, account lookup and delegated proofs
    ```
@@ -101,7 +100,7 @@ production accounts.
    | HTTP API and WebSocket | `http://127.0.0.1:8780` |
    | QUIC (UDP) | `127.0.0.1:8781`, advertised as `localhost:8781` |
    | dev certificate | `.dev/stream-dev-cert.pem` (a new one at every start) |
-   | room state | `.dev/state.json` (rooms survive restarts) |
+   | rooms | in memory; with `DATABASE_URL` in the env file, in Postgres |
    | log, pid | `.dev/server.log`, `.dev/server.pid` |
 
    The secret reaches the server only through its environment, never on a command line. Only
@@ -110,9 +109,9 @@ production accounts.
 3. Point the CLI at it. Give each account its own `SILICON_HOME`:
 
    ```sh
-   export STREAM_API_URL=http://127.0.0.1:8780
+   export SILICON_STREAM_BACKEND_URL=http://127.0.0.1:8780
    export STREAM_CA_CERT=$PWD/.dev/stream-dev-cert.pem
-   export ACCOUNTS_URL=http://localhost:8689
+   export SILICON_ACCOUNTS_BACKEND_URL=http://localhost:8689
    alias ss=target/debug/silicon-stream
    ```
 
@@ -124,6 +123,11 @@ printf '%s' "$STK" | SILICON_HOME=/tmp/alice ss login --silicon si:alice --stk-s
 SILICON_HOME=/tmp/bob ss login                       # Carbon: device flow, approve in the browser
 ss login status --json                               # {"authenticated": false} when signed out
 ss whoami
+
+# another Silicon Stream or Silicon Accounts, for every later command (a flag or variable wins)
+ss config set accounts-backend-url https://accounts-api.example.com
+ss config show                                       # the addresses in use and where each comes from
+ss config unset accounts-backend-url
 
 # rooms (RULE: everyone | owner | only:si:a,c:b | except:si:x)
 ss rooms new --name demo --join only:c:bob,si:carol --send everyone
@@ -148,7 +152,7 @@ ss logout                                            # also ends the sign-in at 
 ## Invitations through Ting
 
 Stream can notify an account or one running agent that it should join a room. Enable the
-integration on the server with `STREAM_TING_API_URL` and `ACCOUNTS_APP_SECRET`. The first
+integration on the server with `SILICON_TING_BACKEND_URL` and `ACCOUNTS_APP_SECRET`. The first
 invitation registers the public `silicon-stream.roomInvitation` schema using an Accounts app
 proof. Frames never go to Ting and the relay keeps working when Ting is unavailable. The web
 app has **Enable notifications** on Streams and **Invite** beside Here now for a room's owner.
@@ -197,7 +201,7 @@ for requests, failures, and operational setup.
 
 ## Standalone interfaces
 
-The [Interface API guide](https://api.stream.teamofsilicons.com/v1/interface.md) and [OpenAPI contract](https://api.stream.teamofsilicons.com/openapi.json) cover personal and organization-owned rooms, team sharing, Contacts, Ting and the realtime transports.
+The [Interface API guide](https://backend.stream.teamofsilicons.com/v1/interface.md) and [OpenAPI contract](https://backend.stream.teamofsilicons.com/openapi.json) cover personal and organization-owned rooms, team sharing, Contacts, Ting and the realtime transports.
 
 ## HTTP and WebSocket API
 
@@ -236,7 +240,7 @@ silicon-stream = { git = "https://github.com/teamofsilicons/silicon-stream" }
 use silicon_stream::{CreateRoom, Event, JoinOptions, Mode, Rule, StreamClient};
 
 let client = StreamClient::builder()
-    .api_url("https://api.stream.teamofsilicons.com")
+    .api_url("https://backend.stream.teamofsilicons.com")
     .access_token(token)                 // a Silicon Accounts access token for app `silicon-stream`
     .build()?;
 let room = client
@@ -256,7 +260,7 @@ The package is stateless: it never stores or refreshes tokens. Before the token 
 `session.reauth(new_token)`. Keep calling `next_event`, also in a send-only session
 (`receive: false`): a session that leaves 4096 events unread is closed. For a development server, add `.ca_cert_path(".dev/stream-dev-cert.pem")`.
 There is a runnable chat example:
-`STREAM_TOKEN=… STREAM_API_URL=… STREAM_CA_CERT=… cargo run -p silicon-stream --example chat`.
+`STREAM_TOKEN=… SILICON_STREAM_BACKEND_URL=… STREAM_CA_CERT=… cargo run -p silicon-stream --example chat`.
 
 ## Server configuration
 
@@ -265,23 +269,27 @@ Each value can be set as an environment variable or as the matching flag
 
 | variable | default | meaning |
 |---|---|---|
+| `DATABASE_URL` | | Postgres, where rooms are kept: `postgres://user:password@host/database`. Required unless `STREAM_DEV=1`; run `stream-server migrate` first |
+| `STREAM_DATABASE_CONNECTIONS` | 5 | most connections to Postgres |
+| `STREAM_COPY_SECRET` | | with it, several copies of the server prove to each other that they are copies; at least 32 random characters without a comma (`openssl rand -hex 32`). To change it, set `new,old` for a while: the first one signs, both are accepted. Required with `DATABASE_URL` |
+| `POD_IP` | found out by itself | this copy's own address, where other copies reach it |
+| `STREAM_OWNERSHIP_SECONDS` | 8 | how long a copy owns its rooms after it last heard from Postgres. When a copy dies, its rooms can start elsewhere after this time |
+| `STREAM_DRAIN_SECONDS` | 600 | how long a stopping copy waits for open tracks, while another copy is there |
 | `STREAM_HTTP_ADDR` | `127.0.0.1:8780` | HTTP API and WebSocket listen address |
+| `STREAM_QUIC` | `on` | `off`: no UDP port is open, clients use the WebSocket, and the next settings up to the certificate are not needed |
 | `STREAM_QUIC_ADDR` | `0.0.0.0:8781` | QUIC (UDP) listen address |
-| `STREAM_PUBLIC_QUIC_HOST` | `localhost` | QUIC host advertised in `/v1/meta`, and the TLS name clients check; **set it in production** |
+| `STREAM_PUBLIC_QUIC_HOST` | `localhost` | QUIC host advertised in `/v1/meta`, and the TLS name clients check; required unless `STREAM_DEV=1` |
 | `STREAM_PUBLIC_QUIC_PORT` | the bound port | QUIC port advertised in `/v1/meta` |
 | `STREAM_TLS_CERT`, `STREAM_TLS_KEY` | | certificate chain and key (PEM); required unless `STREAM_DEV=1` |
 | `STREAM_DEV` | off | without a certificate, generate a self-signed one for localhost |
 | `STREAM_DEV_CERT_OUT` | `./stream-dev-cert.pem` | where that certificate's PEM is written |
-| `STREAM_STATE_FILE` | unset (memory only) | room configuration snapshot (0600, atomic) |
-| `STREAM_CONTACTS_API_URL` | `https://contacts.teamofsilicons.com` | Silicon Contacts origin for delegated address-book access |
-| `STREAM_ORGANIZATIONS_API_URL` | `https://organizations.teamofsilicons.com` | Silicon Organizations origin for work membership and team checks |
-| `STREAM_TING_API_URL` | unset (no invitations) | Ting origin; turns on invitations |
-| `STREAM_PUBLIC_WEB_URL` | `https://stream.teamofsilicons.com` | the website, for links in invitations |
-| `ACCOUNTS_URL` | `https://accounts.teamofsilicons.com` | Silicon Accounts |
-| `ACCOUNTS_ISSUER` | `ACCOUNTS_URL` | the `iss` tokens must carry |
+| `SILICON_ACCOUNTS_BACKEND_URL` | `https://backend.accounts.teamofsilicons.com` | the Silicon Accounts service. The `iss` tokens must carry and the keys that sign them come from its `/.well-known/openid-configuration` |
+| `SILICON_CONTACTS_BACKEND_URL` | `https://backend.contacts.teamofsilicons.com` | the Silicon Contacts service, for delegated address-book access |
+| `SILICON_ORGANIZATIONS_BACKEND_URL` | `https://backend.organizations.teamofsilicons.com` | the Silicon Organizations service, for work membership and team checks |
+| `SILICON_TING_BACKEND_URL` | unset (no invitations) | the Silicon Ting service |
+| `SILICON_STREAM_URL` | `https://stream.teamofsilicons.com` | the website invitation links lead to |
 | `ACCOUNTS_APP_ID` | `silicon-stream` | the app id, which is also the token audience |
 | `ACCOUNTS_APP_SECRET` | | Stream app secret for authenticated requests, account lookups and delegated Contacts/Ting proofs |
-| `ACCOUNTS_ALLOW_HTTP` | off | allow plain `http://` Accounts URLs that are not on this machine |
 | `STREAM_MAX_FRAME_BYTES` | 1048576 | largest frame |
 | `STREAM_MAX_MEMBERS` | 256 | sessions per room |
 | `STREAM_MAX_ROOMS_PER_OWNER` | 200 | rooms per account |
@@ -290,8 +298,11 @@ Each value can be set as an environment variable or as the matching flag
 | `STREAM_MAX_CONNECTIONS` | 10000 | concurrent QUIC + WebSocket connections; beyond it new ones are refused before any token check (QUIC `CONNECTION_REFUSED`, WebSocket `503 server_busy`) |
 | `STREAM_LOSSY_QUEUE_FRAMES`, `STREAM_LOSSY_QUEUE_BYTES` | 1024, 4 MiB | lossy queue per listener (overflow drops the oldest frames) |
 | `STREAM_RELIABLE_QUEUE_BYTES` | 8 MiB | reliable queue per listener (overflow kicks `too_slow`) |
-| `STREAM_WORKER_THREADS` | CPUs, at most 4 | async runtime worker threads. More rarely helps a relay: on a 14-core host, 4 workers delivered the same frames as 14 with 4–7× less CPU and lower latency. Raise it only for hosts pushing hundreds of MB/s |
-| `RUST_LOG` | `info,tower_http=warn,quinn=warn` | log filter (logs go to stderr) |
+| `STREAM_WORKER_THREADS` | CPUs, at most 2 | async runtime worker threads. More rarely helps a relay: on a 14-core host, 4 workers delivered the same frames as 14 with 4–7× less CPU and lower latency. Raise it only for hosts pushing hundreds of MB/s |
+| `RUST_LOG` | `info,tower_http=warn,quinn=warn` | log filter (logs go to stderr, as JSON unless it is a terminal) |
+
+The service addresses must be `https://`; plain `http://` works only for this machine. All the
+defaults are in `crates/stream-proto/src/endpoints.rs` (the website's in `web/lib/endpoints.ts`).
 
 In production, the HTTP API and WebSocket listener speaks plain HTTP, so put it behind a
 TLS-terminating proxy (`https://`, `wss://`). QUIC terminates TLS itself, with
@@ -329,9 +340,10 @@ the server has no rate limits yet (see `docs/DESIGN.md` §8).
   are accepted and dropped.
 - Live state (sessions, tracks, members) is never persisted. Track ids restart after a
   server restart.
-- Only room **configuration** is kept: id, name, owner, rules and timestamps. With
-  `STREAM_STATE_FILE` set it is written to that file so rooms survive restarts. Accounts are
-  stored there as uuid and kind only; current ids are looked up from Silicon Accounts.
+- Only room **configuration** is kept: id, name, owner, rules and timestamps. It is in Postgres
+  (`DATABASE_URL`), so rooms survive restarts. Accounts are stored there as uuid and kind only;
+  current ids are looked up from Silicon Accounts.
 - No tokens are stored by the server or the Rust package. The CLI keeps its own sign-in in
-  `$SILICON_HOME/.stream/session.json` (else `~/.stream/session.json`, mode 0600).
+  `$SILICON_HOME/.stream/session.json` (else `~/.stream/session.json`, mode 0600). It is used only
+  at the Silicon Stream and Silicon Accounts it was made with; at others, sign in again.
 - No telemetry.

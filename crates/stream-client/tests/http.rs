@@ -82,6 +82,7 @@ fn meta() -> Meta {
             host: "localhost".into(),
             port: 8781,
             alpn: ALPN_STR.into(),
+            enabled: true,
         },
         ws_path: WS_PATH.into(),
         accounts_url: "http://127.0.0.1:9".into(),

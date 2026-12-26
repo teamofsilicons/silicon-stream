@@ -19,31 +19,39 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::SERVER_SHUTDOWN;
+use crate::config::Config;
 use crate::hub::Hub;
 use crate::live::{Inbound, Src};
 use crate::outbox::{Close, Item, Lossy, Next, Outbox, Wire};
-use crate::session::{Flow, Hello, Session};
+use crate::pass_ws;
+use crate::session::{Entered, Flow, Hello, Session, enter};
 
 /// How long the writer tries to deliver its last message before closing.
-const LAST_WORD: Duration = Duration::from_secs(1);
+pub(crate) const LAST_WORD: Duration = Duration::from_secs(1);
 /// Room above `max_frame_bytes` in a binary message, so a slightly oversized frame is
 /// dropped and reported instead of breaking the connection.
 const OVERSIZE_SLACK: usize = 64 * 1024;
 
-type Sink = SplitSink<WebSocket, Message>;
-type Source = SplitStream<WebSocket>;
+pub(crate) type Sink = SplitSink<WebSocket, Message>;
+pub(crate) type Source = SplitStream<WebSocket>;
+
+/// The largest message a client may send: a frame, or a control message (64 KiB at most).
+pub(crate) fn message_limit(config: &Config) -> usize {
+    (config.max_frame_bytes as usize + WS_HEADER_LEN + OVERSIZE_SLACK)
+        .max(MAX_CONTROL_BYTES + OVERSIZE_SLACK)
+}
 
 /// Upgrades the request and runs the session (tracked for shutdown). `slot` is the
-/// connection's place under `STREAM_MAX_CONNECTIONS`, held until the socket closes.
+/// connection's place under `STREAM_MAX_CONNECTIONS`, held until the socket closes. `passed`:
+/// another copy passes the connection of a client on.
 pub fn upgrade(
     hub: Arc<Hub>,
     upgrade: WebSocketUpgrade,
     room: Uuid,
     slot: OwnedSemaphorePermit,
+    passed: bool,
 ) -> Response {
-    // Incoming text messages are client control messages (64 KiB at most).
-    let max = (hub.config.max_frame_bytes as usize + WS_HEADER_LEN + OVERSIZE_SLACK)
-        .max(MAX_CONTROL_BYTES + OVERSIZE_SLACK);
+    let max = message_limit(&hub.config);
     upgrade
         .max_message_size(max)
         .max_frame_size(max)
@@ -52,7 +60,7 @@ pub fn upgrade(
         .on_upgrade(move |socket| {
             let tracker = hub.tracker.clone();
             tracker.track_future(async move {
-                run(hub, socket, room).await;
+                run(hub, socket, room, passed).await;
                 drop(slot);
             })
         })
@@ -65,10 +73,8 @@ enum Start {
     Shutdown,
 }
 
-async fn run(hub: Arc<Hub>, socket: WebSocket, room: Uuid) {
-    let (sink, mut source) = socket.split();
-    let out = hub.outbox(Wire::Ws);
-    let writer = tokio::spawn(write_loop(sink, out.clone(), hub.config.keep_alive));
+async fn run(hub: Arc<Hub>, socket: WebSocket, room: Uuid, passed: bool) {
+    let (mut sink, mut source) = socket.split();
     let start = tokio::select! {
         start = tokio::time::timeout(hub.config.hello_timeout, read_hello(&mut source)) => match start {
             Ok(start) => start,
@@ -79,41 +85,42 @@ async fn run(hub: Arc<Hub>, socket: WebSocket, room: Uuid) {
         },
         () = hub.shutdown.cancelled() => Start::Shutdown,
     };
-    let joined = match start {
-        Start::Hello(hello) if hello.room != room => Err((
+    let refused = match start {
+        Start::Hello(hello) if hello.room != room => Close::Kick(
             KickReason::ProtocolError,
             "hello.room must be the room in the WebSocket path.".to_owned(),
-        )),
-        Start::Hello(hello) => Session::join(&hub, hello, Via::Ws, out.clone()).await,
-        Start::Kick(reason, message) => Err((reason, message)),
-        Start::Gone => {
-            out.close(Close::Disconnected);
-            finish(writer).await;
-            return;
+        ),
+        Start::Hello(hello) => {
+            let out = hub.outbox(Wire::Ws);
+            let pass_on = |route| pass_ws::open(hub.clone(), route, hello.clone());
+            match enter(&hub, &hello, Via::Ws, &out, passed, pass_on).await {
+                Entered::Joined(session) => return joined(&hub, sink, source, *session, out).await,
+                Entered::PassedOn(there) => return pass_ws::run(&hub, sink, source, there).await,
+                // Shutdown closed the rooms while the hello was being verified: that is not a
+                // refusal, the client should reconnect (not `not_found`).
+                Entered::Refused(_) if hub.shutdown.is_cancelled() => Close::Shutdown,
+                Entered::Refused(close) => close,
+            }
         }
-        Start::Shutdown => {
-            out.close(Close::Shutdown);
-            finish(writer).await;
-            return;
-        }
+        Start::Kick(reason, message) => Close::Kick(reason, message),
+        Start::Gone => Close::Disconnected,
+        Start::Shutdown => Close::Shutdown,
     };
-    let mut session = match joined {
-        Ok(session) => session,
-        // Shutdown closed the rooms while the hello was being verified: that is not a
-        // refusal, the client should reconnect (not `not_found`).
-        Err(_) if hub.shutdown.is_cancelled() => {
-            out.close(Close::Shutdown);
-            finish(writer).await;
-            return;
-        }
-        Err((reason, message)) => {
-            tracing::debug!(%room, %reason, "websocket hello refused");
-            out.close(Close::Kick(reason, message));
-            finish(writer).await;
-            return;
-        }
-    };
-    drive(&hub, source, &mut session, &out).await;
+    if let Close::Kick(reason, _) = &refused {
+        tracing::debug!(%room, %reason, "websocket hello refused");
+    }
+    last_word(&mut sink, refused).await;
+}
+
+async fn joined(
+    hub: &Arc<Hub>,
+    sink: Sink,
+    source: Source,
+    mut session: Session,
+    out: Arc<Outbox>,
+) {
+    let writer = tokio::spawn(write_loop(sink, out.clone(), hub.config.keep_alive));
+    drive(hub, source, &mut session, &out).await;
     session.end(Session::left_reason(&out));
     finish(writer).await;
 }
@@ -207,13 +214,17 @@ async fn drive(hub: &Hub, mut source: Source, session: &mut Session, out: &Arc<O
                     }
                     Some(Ok(Message::Binary(data))) => match decode_ws_frame(data.clone()) {
                         Ok(frame) => {
-                            let _ = ctx.frame(Inbound {
-                                mode: frame.mode,
-                                track: frame.track,
-                                seq: frame.seq,
-                                payload: frame.payload,
-                                src: Src::Ws(data),
-                            });
+                            let _ = ctx
+                                .deliver(Inbound {
+                                    mode: frame.mode,
+                                    track: frame.track,
+                                    seq: frame.seq,
+                                    payload: frame.payload,
+                                    src: Src::Ws(data),
+                                })
+                                .await;
+                            // Waiting for a room that stood still is not the client's silence.
+                            last_seen = Instant::now();
                         }
                         Err(e) => {
                             out.close(Close::Kick(KickReason::ProtocolError, e.to_string()));
@@ -233,21 +244,32 @@ async fn drive(hub: &Hub, mut source: Source, session: &mut Session, out: &Arc<O
 
 /// Drains the outbox to the socket (flushing when the queue runs dry), pings every
 /// `keep_alive`, and on close sends the last word.
+///
+/// While this copy may not own the room any more, the outbox gives out nothing but signs of
+/// life, and frames that already wait in this program's socket buffer stay there.
 async fn write_loop(mut sink: Sink, out: Arc<Outbox>, keep_alive: Duration) {
     enum Step {
         Send(Next),
         Ping,
     }
     let mut ping = tokio::time::interval_at(Instant::now() + keep_alive, keep_alive);
+    // Whether everything given to the socket has been handed to the system.
+    let mut clean = true;
     loop {
         let step = tokio::select! {
             next = out.next() => Step::Send(next),
             _ = ping.tick() => Step::Ping,
         };
+        let sign_of_life = matches!(
+            step,
+            Step::Ping | Step::Send(Next::Item(Item::Control(ServerMsg::Pong { .. })))
+        );
         let msg = match step {
             Step::Ping => Message::Ping(Bytes::new()),
             Step::Send(Next::Closed(close)) => {
-                last_word(&mut sink, close).await;
+                if clean || (out.open() && !matches!(close, Close::Lost)) {
+                    last_word(&mut sink, close).await;
+                }
                 return;
             }
             Step::Send(Next::Item(Item::Control(msg))) => match encode_control_text(&msg) {
@@ -261,28 +283,47 @@ async fn write_loop(mut sink: Sink, out: Arc<Outbox>, keep_alive: Duration) {
                 Next::Item(Item::Reliable { data, .. }) | Next::Lossy(Lossy { data, .. }),
             ) => Message::Binary(data),
         };
-        let sent = tokio::select! {
-            sent = async {
-                sink.feed(msg).await?;
-                if out.is_empty() { sink.flush().await } else { Ok(()) }
-            } => sent,
-            () = out.closed() => continue,
+        let sent = if sign_of_life && !out.open() {
+            // The room stands still, but the client should see that somebody is there. Not
+            // behind frames that wait in the socket buffer: this would send them.
+            if !clean {
+                continue;
+            }
+            tokio::select! {
+                sent = sink.send(msg) => sent.map(|()| true),
+                () = out.closed() => {
+                    clean = false;
+                    continue;
+                }
+            }
+        } else {
+            clean = false;
+            tokio::select! {
+                sent = out.write(async {
+                    sink.feed(msg).await?;
+                    if out.is_empty() { sink.flush().await.map(|()| true) } else { Ok(false) }
+                }) => sent,
+                () = out.closed() => continue,
+            }
         };
-        if sent.is_err() {
-            out.close(Close::Disconnected);
-            return;
+        match sent {
+            Ok(flushed) => clean = flushed,
+            Err(_) => {
+                out.close(Close::Disconnected);
+                return;
+            }
         }
     }
 }
 
-async fn last_word(sink: &mut Sink, close: Close) {
+pub(crate) async fn last_word(sink: &mut Sink, close: Close) {
     let (msg, code, reason) = match close {
         Close::Kick(reason, message) => (
             Some(ServerMsg::kicked(reason, message)),
             WS_CLOSE_KICKED,
             reason.as_str(),
         ),
-        Close::Shutdown => (
+        Close::Shutdown | Close::Lost => (
             Some(ServerMsg::error(
                 SERVER_SHUTDOWN,
                 "The server is shutting down; connect again in a moment.",

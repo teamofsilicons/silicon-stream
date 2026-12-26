@@ -87,7 +87,7 @@ async fn send(s: &TestServer, room: Uuid, body: Value) -> (StatusCode, Value) {
 #[tokio::test]
 async fn invitations_preserve_exact_targets_attribution_and_retry_identity() {
     let ting = FakeTing::start().await;
-    let s = TestServer::start_with(|c| c.ting_api_url = Some(ting.url.clone())).await;
+    let s = TestServer::start_with(|c| c.ting_backend_url = Some(ting.url.clone())).await;
     let room = s
         .create_room(&ALICE, json!({"join":{"mode":"everyone"}}))
         .await;
@@ -135,7 +135,7 @@ async fn invitations_preserve_exact_targets_attribution_and_retry_identity() {
 #[tokio::test]
 async fn access_and_source_session_are_checked_before_publishing() {
     let ting = FakeTing::start().await;
-    let s = TestServer::start_with(|c| c.ting_api_url = Some(ting.url.clone())).await;
+    let s = TestServer::start_with(|c| c.ting_backend_url = Some(ting.url.clone())).await;
     let room = s
         .create_room(&ALICE, json!({"join":{"mode":"only","accounts":[BOB.id]}}))
         .await;
@@ -198,7 +198,7 @@ async fn access_and_source_session_are_checked_before_publishing() {
 #[tokio::test]
 async fn dead_or_mismatched_target_never_falls_back_and_preferences_survive() {
     let ting = FakeTing::start().await;
-    let s = TestServer::start_with(|c| c.ting_api_url = Some(ting.url.clone())).await;
+    let s = TestServer::start_with(|c| c.ting_backend_url = Some(ting.url.clone())).await;
     let room = s
         .create_room(&ALICE, json!({"join":{"mode":"everyone"}}))
         .await;
@@ -231,7 +231,7 @@ async fn dead_or_mismatched_target_never_falls_back_and_preferences_survive() {
 #[tokio::test]
 async fn uncertain_answer_is_retried_with_original_bytes_and_revocation_blocks_new_sends() {
     let ting = FakeTing::start().await;
-    let s = TestServer::start_with(|c| c.ting_api_url = Some(ting.url.clone())).await;
+    let s = TestServer::start_with(|c| c.ting_backend_url = Some(ting.url.clone())).await;
     let room = s
         .create_room(&ALICE, json!({"join":{"mode":"everyone"}}))
         .await;
@@ -260,7 +260,7 @@ async fn uncertain_answer_is_retried_with_original_bytes_and_revocation_blocks_n
 #[tokio::test]
 async fn recipient_enable_uses_only_callers_delegated_token_and_disabled_is_explicit() {
     let ting = FakeTing::start().await;
-    let s = TestServer::start_with(|c| c.ting_api_url = Some(ting.url.clone())).await;
+    let s = TestServer::start_with(|c| c.ting_backend_url = Some(ting.url.clone())).await;
     let token = s.token(&BOB);
     assert_eq!(
         s.api(
@@ -324,8 +324,8 @@ async fn team_invitations_use_current_roster_policy_and_per_account_retry_keys()
     let org = format!("http://{}", tcp.local_addr().unwrap());
     let fixture = tokio::spawn(async move { axum::serve(tcp, app).await.unwrap() });
     let server = TestServer::start_with(|c| {
-        c.ting_api_url = Some(ting.url.clone());
-        c.organizations_api_url = org;
+        c.ting_backend_url = Some(ting.url.clone());
+        c.organizations_backend_url = org;
     })
     .await;
     let room = server

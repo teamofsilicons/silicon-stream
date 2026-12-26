@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{ALICE, BOB, CAROL, TestServer, User, WAIT, WsEvent, is_kicked};
+use common::{ALICE, BOB, CAROL, ISSUER, TestServer, User, WAIT, WsEvent, is_kicked};
 use silicon_stream::{
     Bytes, CloseReason, CreateRoom, Event, JoinOptions, KickReason, MemberLeftReason, Mode, Room,
     RuleSpec, Session, StreamClient, TrackClosedReason, TrackInfo, UpdateRoom, Via, parse_rule,
@@ -190,14 +190,12 @@ async fn http_api_through_the_client() {
         .unwrap();
     assert!(anon.me().await.unwrap_err().is_signed_out());
     assert!(anon.meta().await.is_ok(), "meta needs no token");
-    let other_app = server
-        .accounts
-        .mint(&BOB, "calc", 600, &server.accounts.url, "k1");
+    let other_app = server.accounts.mint(&BOB, "calc", 600, ISSUER, "k1");
     let e = client_with(&server, other_app).me().await.unwrap_err();
     assert!(e.is_signed_out() && e.status() == Some(401), "{e:?}");
     let expired = server
         .accounts
-        .mint(&BOB, "silicon-stream", -600, &server.accounts.url, "k1");
+        .mint(&BOB, "silicon-stream", -600, ISSUER, "k1");
     assert!(
         client_with(&server, expired)
             .list_rooms()
@@ -534,10 +532,11 @@ async fn reauth_keeps_a_session_and_expiry_ends_one() {
     let server = TestServer::start_with(|c| c.token_grace = Duration::from_secs(1)).await;
     let alice = client(&server, &ALICE);
     let room = open_room(&alice).await;
-    let url = server.accounts.url.clone();
 
     // bob joins with a token that expires in 3 s, then reauths
-    let short = server.accounts.mint(&BOB, "silicon-stream", 3, &url, "k1");
+    let short = server
+        .accounts
+        .mint(&BOB, "silicon-stream", 3, ISSUER, "k1");
     let bob = join(&client_with(&server, short), &room).await;
     let first = bob.token_expires_at();
     let e = bob.reauth(server.token(&CAROL)).await.unwrap_err();
@@ -551,7 +550,7 @@ async fn reauth_keeps_a_session_and_expiry_ends_one() {
     // carol does not: she is kicked token_expired after exp + grace
     let short = server
         .accounts
-        .mint(&CAROL, "silicon-stream", 2, &url, "k1");
+        .mint(&CAROL, "silicon-stream", 2, ISSUER, "k1");
     let mut carol = join(&client_with(&server, short), &room).await;
     wait_within(
         &mut carol,

@@ -11,7 +11,7 @@ const { chromium } = createRequire(new URL('../web/package.json', import.meta.ur
 const home = process.env.SILICON_HOME ?? join(homedir(), '.config/silicon/agent/home');
 const session = JSON.parse(await readFile(join(home, '.stream/session.json'), 'utf8'));
 assert.equal(session.account.id, 'si:saket-agents');
-const api = 'https://api.stream.teamofsilicons.com';
+const api = 'https://backend.stream.teamofsilicons.com';
 const local = createServer((_, res) => { res.writeHead(200, {'Content-Type':'text/html'});res.end('<!doctype html><title>Stream Interface acceptance</title>'); });
 local.listen(0,'127.0.0.1'); await once(local,'listening');
 const browser = await chromium.launch();

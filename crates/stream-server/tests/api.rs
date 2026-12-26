@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -49,17 +50,17 @@ async fn healthz_meta_and_me() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bad_tokens_are_401() {
     let t = TestServer::start().await;
-    let url = t.accounts.url.clone();
+    let address = t.accounts.url.clone();
     let cases = [
         ("no token", None),
         ("garbage", Some("not-a-jwt".to_owned())),
         (
             "expired",
-            Some(t.accounts.mint(&BOB, "silicon-stream", -120, &url, "k1")),
+            Some(t.accounts.mint(&BOB, "silicon-stream", -120, ISSUER, "k1")),
         ),
         (
             "wrong audience",
-            Some(t.accounts.mint(&BOB, "calc", 600, &url, "k1")),
+            Some(t.accounts.mint(&BOB, "calc", 600, ISSUER, "k1")),
         ),
         (
             "wrong issuer",
@@ -67,6 +68,11 @@ async fn bad_tokens_are_401() {
                 t.accounts
                     .mint(&BOB, "silicon-stream", 600, "https://evil.example", "k1"),
             ),
+        ),
+        (
+            // The issuer is a name Accounts publishes, never the address it is called at.
+            "the service address as issuer",
+            Some(t.accounts.mint(&BOB, "silicon-stream", 600, &address, "k1")),
         ),
         ("unknown key", Some(t.accounts.foreign_token(&BOB))),
     ];
@@ -299,13 +305,12 @@ async fn rooms_per_owner_limit() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn state_file_round_trip() {
-    let accounts = FakeAccounts::start().await;
-    let dir = tempfile::tempdir().unwrap();
-    let state = dir.path().join("rooms.json");
-    let mut config = test_config(&accounts.url, dir.path());
-    config.state_file = Some(state.clone());
-    let t = TestServer::start_config(accounts, dir, config.clone()).await;
+async fn rooms_survive_a_restart() {
+    let Some(database) = Database::new().await else {
+        return;
+    };
+    let accounts = Arc::new(FakeAccounts::start().await);
+    let t = database.copy(&accounts, |_| {}).await;
     let a = t
         .create_room(
             &ALICE,
@@ -325,23 +330,21 @@ async fn state_file_round_trip() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let (accounts, dir) = t.stop().await;
+    t.stop().await;
 
-    let saved = std::fs::read_to_string(&state).unwrap();
+    let saved: Vec<String> = sqlx::query_scalar("SELECT config::text FROM rooms ORDER BY id")
+        .fetch_all(&database.db)
+        .await
+        .unwrap();
+    let saved = saved.join("\n");
     assert!(saved.contains(&a.id.to_string()) && saved.contains(&b.id.to_string()));
     assert!(!saved.contains(&doomed.id.to_string()));
     assert!(
         !saved.contains("c:bob") && !saved.contains("si:alice"),
         "uuids only: {saved}"
     );
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&state).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-    }
 
-    let t = TestServer::start_config(accounts, dir, config).await;
+    let t = database.copy(&accounts, |_| {}).await;
     let (_, body) = t.get(&format!("/v1/rooms/{}", a.id), &BOB).await;
     let again: Room = serde_json::from_value(body).unwrap();
     assert_eq!(again.name, "kept");
@@ -352,51 +355,29 @@ async fn state_file_round_trip() {
     let list: RoomList = serde_json::from_value(body).unwrap();
     assert_eq!(list.rooms.iter().map(|r| r.id).collect::<Vec<_>>(), [b.id]);
     t.stop().await;
+    database.end().await;
 }
 
 /// The real binary in dev mode, with Silicon Accounts unreachable: it starts, serves
-/// /healthz and /v1/meta, and stops cleanly on SIGTERM (writing the state file).
+/// /healthz and /v1/meta, and stops cleanly on SIGTERM.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn binary_starts_in_dev_mode_and_stops_on_sigterm() {
     let dir = tempfile::tempdir().unwrap();
-    let http_port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let quic_port = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
     let cert = dir.path().join("cert.pem");
-    let state = dir.path().join("state.json");
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_stream-server"))
-        .env_clear()
-        .env("STREAM_DEV", "1")
-        .env("STREAM_HTTP_ADDR", format!("127.0.0.1:{http_port}"))
-        .env("STREAM_QUIC_ADDR", format!("127.0.0.1:{quic_port}"))
-        .env("STREAM_DEV_CERT_OUT", &cert)
-        .env("STREAM_STATE_FILE", &state)
-        .env("ACCOUNTS_URL", "http://127.0.0.1:9")
-        .env("RUST_LOG", "warn")
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+    let mut program = Program::start(&[
+        ("STREAM_DEV", "1"),
+        ("STREAM_DEV_CERT_OUT", cert.to_str().unwrap()),
+        ("SILICON_ACCOUNTS_BACKEND_URL", "http://127.0.0.1:9"),
+    ])
+    .await;
     let http = reqwest::Client::new();
-    let base = format!("http://127.0.0.1:{http_port}");
-    let mut healthy = false;
-    for _ in 0..100 {
-        if let Ok(resp) = http.get(format!("{base}/healthz")).send().await
-            && resp.text().await.unwrap() == "ok"
-        {
-            healthy = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    let base = program.base.clone();
+    for (path, answer) in [("healthz", "ok"), ("readyz", "ready")] {
+        let resp = http.get(format!("{base}/{path}")).send().await.unwrap();
+        assert_eq!(resp.status().as_u16(), 200, "{path}");
+        assert_eq!(resp.text().await.unwrap(), answer, "{path}");
     }
-    assert!(healthy, "the server did not come up");
     let meta: Meta = http
         .get(format!("{base}/v1/meta"))
         .send()
@@ -405,7 +386,7 @@ async fn binary_starts_in_dev_mode_and_stops_on_sigterm() {
         .json()
         .await
         .unwrap();
-    assert_eq!(meta.quic.port, quic_port);
+    assert_eq!(meta.quic.port, program.quic.unwrap().port());
     assert_eq!(meta.accounts_url, "http://127.0.0.1:9");
     assert!(
         std::fs::read_to_string(&cert)
@@ -421,22 +402,68 @@ async fn binary_starts_in_dev_mode_and_stops_on_sigterm() {
         .unwrap();
     assert_eq!(resp.status().as_u16(), 503);
 
-    let pid = child.id().unwrap().to_string();
-    let killed = std::process::Command::new("kill")
-        .args(["-TERM", &pid])
-        .status()
-        .unwrap();
-    assert!(killed.success());
-    let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
-        .await
-        .expect("no exit after SIGTERM")
-        .unwrap();
+    program.signal("TERM");
+    let status = program.ended(Duration::from_secs(10)).await;
     assert!(status.success(), "{status:?}");
-    assert!(
-        std::fs::read_to_string(&state)
-            .unwrap()
-            .contains("\"rooms\"")
+}
+
+/// The real binary with Postgres: it is ready, and when it is told to stop it saves what it has
+/// and takes its name off the list of copies.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binary_with_postgres_stops_on_sigterm() {
+    let Some(database) = Database::new().await else {
+        return;
+    };
+    let accounts = FakeAccounts::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let cert = dir.path().join("cert.pem");
+    let mut program = Program::start(&[
+        ("STREAM_DEV", "1"),
+        ("STREAM_DEV_CERT_OUT", cert.to_str().unwrap()),
+        ("SILICON_ACCOUNTS_BACKEND_URL", &accounts.url),
+        ("ACCOUNTS_APP_SECRET", SECRET),
+        ("DATABASE_URL", &database.url),
+        ("STREAM_COPY_SECRET", COPY_SECRET),
+    ])
+    .await;
+    let http = reqwest::Client::new();
+    let ready = http
+        .get(format!("{}/readyz", program.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ready.status().as_u16(), 200);
+    let created = http
+        .post(format!("{}/v1/rooms", program.base))
+        .bearer_auth(accounts.token(&ALICE))
+        .json(&json!({"name": "kept"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status().as_u16(), 201);
+    let count = "SELECT (SELECT count(*) FROM copies), (SELECT count(*) FROM rooms)";
+    let counts: (i64, i64) = sqlx::query_as(count).fetch_one(&database.db).await.unwrap();
+    assert_eq!(counts, (1, 1));
+    program.signal("TERM");
+    let status = program.ended(Duration::from_secs(10)).await;
+    assert!(status.success(), "{status:?}");
+    let counts: (i64, i64) = sqlx::query_as(count).fetch_one(&database.db).await.unwrap();
+    assert_eq!(counts, (0, 1));
+    database.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signing_keys_are_never_read_over_plain_http_from_another_machine() {
+    let t = TestServer::start().await;
+    t.accounts
+        .set_jwks_uri("http://accounts.example/.well-known/jwks.json");
+    let (status, body) = t.get("/v1/me", &ALICE).await;
+    assert_eq!(
+        (status, code(&body)),
+        (StatusCode::SERVICE_UNAVAILABLE, "accounts_unavailable")
     );
+    t.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -587,6 +614,37 @@ async fn documented_method_and_body_size_errors() {
     );
 }
 
+/// The server closes a connection when it answers before it has read the whole body. Clients
+/// have to know, or their next request on that connection is lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_before_the_body_was_read_says_that_the_connection_ends() {
+    let t = TestServer::start().await;
+    let room = t.create_room(&ALICE, json!({})).await.id;
+    let (create, send) = (
+        format!("{}/v1/rooms", t.base),
+        format!("{}/v1/rooms/{room}/send?track=x", t.base),
+    );
+    let ask = async |url: &str, token: &str, body: String| {
+        let request = t.http.post(url).bearer_auth(token);
+        let request = request.header("content-type", "application/json");
+        let answer = request.body(body).send().await.unwrap();
+        let said = answer.headers().get("connection").cloned();
+        (answer.status().as_u16(), said.is_some_and(|v| v == "close"))
+    };
+    let (alice, mallory) = (t.token(&ALICE), t.token(&MALLORY));
+    let large = "x".repeat(300 * 1024);
+    for _ in 0..5 {
+        // Not read: too large, nobody's token, somebody else's room.
+        assert_eq!(ask(&create, &alice, large.clone()).await, (413, true));
+        assert_eq!(ask(&create, "nonsense", large.clone()).await, (401, true));
+        assert_eq!(ask(&send, &mallory, large.clone()).await, (404, true));
+        // Read: the connection goes on, whatever the answer is.
+        assert_eq!(ask(&create, &alice, "{".to_owned()).await, (400, false));
+        assert_eq!(ask(&send, &alice, large.clone()).await, (202, false));
+    }
+    t.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn missing_app_credentials_fail_closed() {
     let t = TestServer::start_with(|c| c.accounts_app_secret = None).await;
@@ -601,17 +659,16 @@ async fn missing_app_credentials_fail_closed() {
 }
 
 /// A room created while the server is shutting down is either refused (503
-/// `server_shutdown`) or in the final state file: a 201 for a room that is gone after the
-/// restart must not happen.
+/// `server_shutdown`) or in Postgres: a 201 for a room that is gone after the restart must not
+/// happen.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_create_in_flight_at_shutdown_is_saved_or_refused() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let accounts = FakeAccounts::start().await;
-    let dir = tempfile::tempdir().unwrap();
-    let state = dir.path().join("rooms.json");
-    let mut config = test_config(&accounts.url, dir.path());
-    config.state_file = Some(state.clone());
-    let t = TestServer::start_config(accounts, dir, config).await;
+    let Some(database) = Database::new().await else {
+        return;
+    };
+    let accounts = Arc::new(FakeAccounts::start().await);
+    let t = database.copy(&accounts, |_| {}).await;
     // Verify one token first, so the late request does not wait for the JWKS.
     t.create_room(&ALICE, json!({})).await;
     let body = br#"{"name":"late"}"#;
@@ -632,9 +689,12 @@ async fn a_create_in_flight_at_shutdown_is_saved_or_refused() {
     let mut response = Vec::new();
     let _ = tokio::time::timeout(WAIT, tcp.read_to_end(&mut response)).await;
     let response = String::from_utf8_lossy(&response).into_owned();
-    // Keep the temp dir alive while the state file is read.
-    let (_accounts, _dir) = stop.await.unwrap();
-    let saved = std::fs::read_to_string(&state).unwrap();
+    stop.await.unwrap();
+    let saved: Vec<String> = sqlx::query_scalar("SELECT config::text FROM rooms")
+        .fetch_all(&database.db)
+        .await
+        .unwrap();
+    let saved = saved.join("\n");
     let status = response.lines().next().unwrap_or_default();
     if status.contains(" 201 ") {
         let room: Value =
@@ -646,6 +706,7 @@ async fn a_create_in_flight_at_shutdown_is_saved_or_refused() {
         assert!(response.contains("server_shutdown"), "{response}");
         assert!(!saved.contains("late"), "{saved}");
     }
+    database.end().await;
 }
 
 /// A raw TCP connection to the HTTP listener.
@@ -741,6 +802,29 @@ async fn slow_request_bodies_are_answered_408() {
         .http_send(&ALICE, room.id, "track=feed", None, b"on time".to_vec())
         .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    t.stop().await;
+}
+
+/// An answer that comes while the client is still writing reaches it, every time: the server
+/// reads the rest before it closes the connection. Otherwise the system resets it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_is_still_writing_gets_its_answer() {
+    let t = TestServer::start().await;
+    let room = t.create_room(&ALICE, json!({})).await;
+    let too_big = vec![0; silicon_stream_proto::DEFAULT_MAX_FRAME_BYTES as usize + 1];
+    for n in 0..50 {
+        // The owner is told that the frame is too large, and a stranger that there is no room.
+        for (user, status, code) in [
+            (&ALICE, StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"),
+            (&MALLORY, StatusCode::NOT_FOUND, "not_found"),
+        ] {
+            let sent = t
+                .http_send(user, room.id, "track=big", None, too_big.clone())
+                .await;
+            assert_eq!(sent.0, status, "{n}: {}", sent.1);
+            assert_eq!(sent.1["error"]["code"], code, "{n}");
+        }
+    }
     t.stop().await;
 }
 

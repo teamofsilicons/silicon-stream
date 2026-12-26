@@ -10,7 +10,7 @@ import { ButtonLink } from "@teamofsilicons/silicon-ui/button-link";
 import { SkipLink } from "@/components/layout/layout";
 import { roomColours, Signal } from "@/components/streams/signal";
 import { Terminal } from "@/components/terminal/terminal";
-import { appConfig } from "@/lib/app.config";
+import type { SiteLinks } from "@/lib/server/accounts";
 import { Nav, SIGN_IN, SIGN_UP } from "./nav";
 import { StreamArt } from "./stream-art";
 import styles from "./landing.module.css";
@@ -60,7 +60,7 @@ const STEPS = [
   },
 ];
 
-export function Landing({ apiUrl }: { apiUrl: string }) {
+export function Landing({ apiUrl, links }: { apiUrl: string; links: SiteLinks }) {
   return (
     <div className={styles.page}>
       <SkipLink />
@@ -131,8 +131,8 @@ export function Landing({ apiUrl }: { apiUrl: string }) {
       <footer className={styles.footer}>
         <span>© 2026 Team of Silicons</span>
         <nav className={styles.footerLinks} aria-label="Elsewhere">
-          <a href={appConfig.links.store}>Silicon Apps</a>
-          <a href={appConfig.links.accounts}>Silicon Accounts</a>
+          <a href={links.store}>Silicon Apps</a>
+          {links.accounts ? <a href={links.accounts}>Silicon Accounts</a> : null}
           <a href={`${apiUrl}/v1/meta`}>API <ArrowUpRight size={12} strokeWidth={2} aria-hidden="true" /></a>
         </nav>
       </footer>

@@ -1,7 +1,10 @@
 //! `send ROOM`: one frame from the message words, a file or stdin, or a stream of frames
-//! (`--lines`, `--chunk N`), over QUIC (a send-only session) or HTTP (`POST …/send`).
+//! (`--lines`, `--chunk N`), over QUIC (a send-only session) or HTTP (`POST …/send`). A stream of
+//! frames over QUIC joins again when the connection is lost (`rejoin.rs`).
 
 use std::path::PathBuf;
+use std::pin::Pin;
+use std::time::Duration;
 
 use bytes::Bytes;
 use serde_json::json;
@@ -15,6 +18,7 @@ use tokio::sync::mpsc;
 use crate::ctx::{Ctx, stop_signal};
 use crate::error::{CliError, CliResult};
 use crate::output::plural;
+use crate::rejoin::Rejoiner;
 use crate::renew::{FreshClient, Renewer};
 
 pub struct SendArgs {
@@ -48,18 +52,31 @@ enum Split {
 type Reader = Box<dyn AsyncRead + Unpin + Send>;
 
 /// The frames to send: one, or a stream read by a background task.
-enum Frames {
-    One(Option<Bytes>),
-    Stream(mpsc::Receiver<CliResult<Bytes>>),
+struct Frames {
+    /// Comes before the stream: the one frame, or one that was taken but not sent.
+    first: Option<Bytes>,
+    stream: Option<mpsc::Receiver<CliResult<Bytes>>>,
 }
 
 impl Frames {
+    fn one(frame: Bytes) -> Self {
+        Self {
+            first: Some(frame),
+            stream: None,
+        }
+    }
+
     /// The next frame; `None` at the end. Cancel-safe.
     async fn next(&mut self) -> Option<CliResult<Bytes>> {
-        match self {
-            Self::One(frame) => frame.take().map(Ok),
-            Self::Stream(rx) => rx.recv().await,
+        if let Some(frame) = self.first.take() {
+            return Some(Ok(frame));
         }
+        self.stream.as_mut()?.recv().await
+    }
+
+    /// Takes back a frame of which nothing was sent.
+    fn put_back(&mut self, frame: Bytes) {
+        self.first = Some(frame);
     }
 }
 
@@ -69,6 +86,8 @@ struct Sent {
     bytes: u64,
     delivered_to: Option<u32>,
     track_id: Option<u32>,
+    /// How often the connection was lost and the room joined again.
+    rejoined: u64,
 }
 
 fn too_large(what: &str, len: usize, max: usize) -> CliError {
@@ -180,7 +199,10 @@ fn stream(mut reader: Reader, split: Split, what: String, max: usize) -> Frames 
             }
         }
     });
-    Frames::Stream(rx)
+    Frames {
+        first: None,
+        stream: Some(rx),
+    }
 }
 
 pub async fn send(ctx: &Ctx, args: SendArgs) -> CliResult<()> {
@@ -236,12 +258,12 @@ pub async fn send(ctx: &Ctx, args: SendArgs) -> CliResult<()> {
             if text.len() > max {
                 return Err(too_large(&what, text.len(), max));
             }
-            (Frames::One(Some(Bytes::from(text.clone()))), true)
+            (Frames::one(Bytes::from(text.clone())), true)
         }
         (_, Split::Whole) => {
             let frame = read_whole(reader, &what, max).await?;
             let text = std::str::from_utf8(&frame).is_ok();
-            (Frames::One(Some(frame)), text)
+            (Frames::one(frame), text)
         }
         (_, Split::Lines) => (stream(reader, split, what, max), true),
         (_, Split::Chunk(_)) => (stream(reader, split, what, max), false),
@@ -288,6 +310,9 @@ pub async fn send(ctx: &Ctx, args: SendArgs) -> CliResult<()> {
     if let Some(n) = listeners {
         value["listeners"] = json!(n);
     }
+    if sent.rejoined > 0 {
+        value["rejoined"] = json!(sent.rejoined);
+    }
     ctx.emit(&value, || {
         let mut text = format!(
             "Sent {} ({}) on {} to room {room} over {}",
@@ -309,6 +334,12 @@ pub async fn send(ctx: &Ctx, args: SendArgs) -> CliResult<()> {
             ));
         }
         text.push('.');
+        if sent.rejoined > 0 {
+            text.push_str(&format!(
+                " The connection was lost {}, so some of them may not have arrived.",
+                plural(sent.rejoined, "time", "times")
+            ));
+        }
         text
     });
     Ok(())
@@ -361,17 +392,44 @@ fn stopped(sent: &Sent) -> CliError {
     ))
 }
 
-/// An error of a call on the session: when the server ended the session (a kick, e.g.
-/// `token_expired`, or a lost connection), why it ended, as `listen` reports it.
-fn session_error(session: &SessionHandle, e: silicon_stream::Error) -> CliError {
-    match session.close_reason() {
-        None | Some(CloseReason::Left) => e.into(),
-        Some(reason) => CliError::from_close(reason),
+/// Why a session ended before the whole input was sent.
+enum Ended {
+    /// The connection was lost: a stream of frames goes on in a new session.
+    Lost(CliError),
+    /// Trying again would not help, or the user stopped it.
+    Final(CliError),
+}
+
+impl From<CliError> for Ended {
+    fn from(e: CliError) -> Self {
+        Self::Final(e)
     }
 }
 
-/// Joins without receiving, opens the track, sends, then closes the track and leaves (both
-/// wait until reliable frames are acknowledged). The session's sign-in is renewed meanwhile.
+impl From<CloseReason> for Ended {
+    fn from(reason: CloseReason) -> Self {
+        match reason {
+            CloseReason::Lost { .. } => Self::Lost(CliError::from_close(reason)),
+            reason => Self::Final(CliError::from_close(reason)),
+        }
+    }
+}
+
+/// How long a session may take to end after something on it already failed.
+const ENDING: Duration = Duration::from_secs(2);
+
+/// An error of a call on the session: when the server ended the session (a kick, e.g.
+/// `token_expired`, or a lost connection), why it ended, as `listen` reports it. A server that
+/// stops can close a track a moment before the session, so this waits for that moment.
+async fn session_error(session: &SessionHandle, e: impl Into<CliError>) -> Ended {
+    match tokio::time::timeout(ENDING, session.closed()).await {
+        Err(_) | Ok(CloseReason::Left) => Ended::Final(e.into()),
+        Ok(reason) => reason.into(),
+    }
+}
+
+/// Sends the frames over QUIC. When the connection is lost, a stream of frames goes on in a new
+/// session. No frame is ever sent twice: whether the ones on their way arrived is not known.
 async fn send_quic(
     ctx: &Ctx,
     client: &StreamClient,
@@ -380,51 +438,86 @@ async fn send_quic(
     content_type: &str,
     mut frames: Frames,
 ) -> CliResult<(Sent, Option<u64>)> {
-    let mut session = client
-        .join(
-            room,
-            JoinOptions {
-                receive: false,
-                ..Default::default()
-            },
-        )
-        .await?;
-    let mut renewer = Renewer::start(ctx.provider.clone(), session.handle(), ctx.json);
+    let options = JoinOptions {
+        receive: false,
+        ..Default::default()
+    };
+    let mut session = client.join(room, options.clone()).await?;
     let listeners = session.members().iter().filter(|m| m.receive).count() as u64;
-    let track = session
+    let is_stream = args.lines || args.chunk.is_some();
+    let mut rejoiner = Rejoiner::sending();
+    let mut sent = Sent::default();
+    let stop = stop_signal();
+    tokio::pin!(stop);
+    loop {
+        let ended = one_session(
+            ctx,
+            session,
+            args,
+            content_type,
+            &mut frames,
+            &mut sent,
+            stop.as_mut(),
+        )
+        .await;
+        let lost = match ended {
+            Ok(()) => return Ok((sent, Some(listeners))),
+            Err(Ended::Lost(lost)) if is_stream => lost,
+            Err(Ended::Lost(e) | Ended::Final(e)) => return Err(e),
+        };
+        // The access token may have expired meanwhile, so every try asks for a usable one.
+        let join = async || {
+            let token = ctx.provider.valid_token().await?;
+            let client = client.with_access_token(token)?;
+            Ok::<_, CliError>(client.join(room, options.clone()).await)
+        };
+        session = tokio::select! {
+            joined = rejoiner.rejoin(ctx, lost, join) => joined?,
+            _ = stop.as_mut() => return Err(stopped(&sent)),
+        };
+        sent.rejoined += 1;
+    }
+}
+
+/// One session, joined without receiving: opens the track, sends, then closes the track and
+/// leaves (both wait until reliable frames are acknowledged). Its sign-in is renewed meanwhile.
+async fn one_session(
+    ctx: &Ctx,
+    mut session: Session,
+    args: &SendArgs,
+    content_type: &str,
+    frames: &mut Frames,
+    sent: &mut Sent,
+    stop: Pin<&mut impl Future<Output = ()>>,
+) -> Result<(), Ended> {
+    let mut renewer = Renewer::start(ctx.provider.clone(), session.handle(), ctx.json);
+    let track = match session
         .open_track(&args.track, args.mode, content_type)
         .await
-        .map_err(|e| session_error(&session, e))?;
-    let mut sent = Sent {
-        track_id: Some(track.id()),
-        ..Sent::default()
+    {
+        Ok(track) => track,
+        // An answer to the question, or no answer because the session ended.
+        Err(e) if session.is_closed() => return Err(session_error(&session, e).await),
+        Err(e) => return Err(Ended::Final(e.into())),
     };
-    let result = pump(
-        ctx,
-        &mut session,
-        &mut renewer,
-        &track,
-        &mut frames,
-        &mut sent,
-    )
-    .await;
-    if result.is_ok() || !session.is_closed() {
-        if track.mode() == Mode::Lossy && sent.frames > 0 {
-            // Lossy frames don't wait for the network: a round trip gives them time to go out.
-            let _ = session.ping().await;
-        }
-        let closed = track.close().await.map_err(|e| session_error(&session, e));
-        let left = session
-            .leave()
-            .await
-            .map_err(|e| session_error(&session, e));
-        if result.is_ok() {
-            closed?;
-            left?;
-        }
+    sent.track_id = Some(track.id());
+    let result = pump(ctx, &mut session, &mut renewer, &track, frames, sent, stop).await;
+    if result.is_err() && session.is_closed() {
+        return result;
     }
-    drop(renewer);
-    result.map(|()| (sent, Some(listeners)))
+    if track.mode() == Mode::Lossy && sent.frames > 0 {
+        // Lossy frames don't wait for the network: a round trip gives them time to go out.
+        let _ = session.ping().await;
+    }
+    let closed = track.close().await;
+    let left = session.leave().await;
+    result?;
+    // Nothing is left to send, so a loss from here on is not worth a new session. But then the
+    // last frames may not have arrived, and that is a failure.
+    match session.closed().await {
+        CloseReason::Left => closed.and(left).map_err(|e| Ended::Final(e.into())),
+        reason => Err(Ended::Final(CliError::from_close(reason))),
+    }
 }
 
 async fn pump(
@@ -434,40 +527,47 @@ async fn pump(
     track: &Track,
     frames: &mut Frames,
     sent: &mut Sent,
-) -> CliResult<()> {
-    let stop = stop_signal();
-    tokio::pin!(stop);
+    mut stop: Pin<&mut impl Future<Output = ()>>,
+) -> Result<(), Ended> {
     loop {
         tokio::select! {
             frame = frames.next() => {
                 let Some(frame) = frame else { return Ok(()) };
                 let frame = frame?;
+                if session.is_closed() {
+                    // Nothing of it went out, so it can wait for the next session.
+                    frames.put_back(frame);
+                    return Err(session.closed().await.into());
+                }
                 let len = frame.len() as u64;
-                track.send(frame).await.map_err(|e| session_error(session, e))?;
+                if let Err(e) = track.send(frame).await {
+                    return Err(session_error(session, e).await);
+                }
                 sent.frames += 1;
                 sent.bytes += len;
             }
-            e = renewer.failed() => return Err(e),
+            e = renewer.failed() => return Err(e.into()),
             event = session.next_event() => match event {
-                Some(Event::Closed(reason)) => return Err(CliError::from_close(reason)),
-                None => return Err(CliError::new("closed", "Silicon Stream ended the session.", "Run the command again.")),
-                Some(Event::AccessChanged { can_send: false }) => return Err(send_revoked()),
+                Some(Event::Closed(reason)) => return Err(reason.into()),
+                None => return Err(CliError::new("closed", "Silicon Stream ended the session.", "Run the command again.").into()),
+                Some(Event::AccessChanged { can_send: false }) => return Err(send_revoked().into()),
                 // The server closes the tracks (access_removed) before it says access_changed.
                 Some(Event::TrackClosed { track: id, own: true, reason: TrackClosedReason::AccessRemoved, .. })
-                    if id == track.id() => return Err(send_revoked()),
+                    if id == track.id() => return Err(send_revoked().into()),
                 Some(Event::TrackClosed { track: id, own: true, reason, .. }) if id == track.id() => {
-                    return Err(CliError::new(
+                    let e = CliError::new(
                         "track_closed",
                         format!("Silicon Stream closed the track {} ({reason}).", track.name()),
                         "Run the command again.",
-                    ));
+                    );
+                    return Err(session_error(session, e).await);
                 }
                 Some(Event::Error { code, message, .. }) => {
                     ctx.warn(format!("Silicon Stream reported {code}: {message}"));
                 }
                 Some(_) => {}
             },
-            _ = &mut stop => return Err(stopped(sent)),
+            _ = stop.as_mut() => return Err(stopped(sent).into()),
         }
     }
 }

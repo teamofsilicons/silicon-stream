@@ -49,8 +49,8 @@ after that), or put `ACCOUNTS_SILICON` and `ACCOUNTS_STK` in the env file (then 
 Against production, watched from stream.teamofsilicons.com by `c:you`:
 
 ```sh
-printf '%s\n' ACCOUNTS_URL=https://accounts.teamofsilicons.com \
-  STREAM_API_URL=https://api.stream.teamofsilicons.com STREAM_VIEWERS=c:you > ~/codex-live.env
+printf '%s\n' SILICON_STREAM_BACKEND_URL=https://backend.stream.teamofsilicons.com \
+  STREAM_VIEWERS=c:you > ~/codex-live.env
 silicon-accounts login --app silicon-stream -q \
   | demos/codex-live/run.sh ~/codex-live.env --release --slt-stdin
 ```
@@ -61,8 +61,8 @@ Or against a local stack, with the STK in the file:
 cat > ~/codex-live.env <<'EOF'
 ACCOUNTS_SILICON=si:your-silicon
 ACCOUNTS_STK=stk-…
-ACCOUNTS_URL=http://localhost:8689
-STREAM_API_URL=http://127.0.0.1:8780
+SILICON_ACCOUNTS_BACKEND_URL=http://localhost:8689
+SILICON_STREAM_BACKEND_URL=http://127.0.0.1:8780
 STREAM_CA_CERT=/path/to/silicon-stream/.dev/stream-dev-cert.pem
 EOF
 chmod 600 ~/codex-live.env
@@ -79,8 +79,8 @@ passes on only the names it knows from the env file.
 |---|---|---|
 | `ACCOUNTS_SILICON`, `ACCOUNTS_STK` | none | the bridge's Silicon and its STK (secret); without them, pipe a short-lived token into `--slt-stdin` |
 | `STREAM_VIEWERS` | none | who besides the bridge may join (comma separated c:/si: ids). **They can message Codex**, which runs commands on this machine: name only accounts you trust |
-| `ACCOUNTS_URL` | `https://accounts.teamofsilicons.com` | Silicon Accounts |
-| `STREAM_API_URL` | `http://127.0.0.1:8780` | Silicon Stream |
+| `SILICON_ACCOUNTS_BACKEND_URL` | `https://backend.accounts.teamofsilicons.com` | the Silicon Accounts service |
+| `SILICON_STREAM_BACKEND_URL` | `http://127.0.0.1:8780` | the Silicon Stream service |
 | `ACCOUNTS_APP_ID` | `silicon-stream` | Stream's app id, if a local stack uses another one |
 | `STREAM_CA_CERT` | none | CA to trust, for a dev server's certificate |
 | `CODEX_KEY` | `fast` | omni model key: `fast`, `code`, `general`, … |

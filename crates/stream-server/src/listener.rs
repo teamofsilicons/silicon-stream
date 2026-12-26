@@ -8,16 +8,23 @@
 //! - At most `max_http_connections` plain HTTP connections are open at once (apart from the
 //!   QUIC + WebSocket count, which an upgraded WebSocket joins); over it, a new connection
 //!   gets 503 `server_busy` and is closed.
+//! - An answer can come before the whole request was read (401, 413 and others). The rest is
+//!   then read and thrown away before the connection is closed, up to a limit: closing with
+//!   unread data resets the connection, and a client that is still writing loses its answer.
 //! - On shutdown, accepting stops and open connections finish the request they are serving.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::Router;
+use hyper::body::Incoming;
 use hyper::server::conn::http1;
+use hyper::service::{Service, service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use silicon_stream_proto::{ApiError, ApiErrorBody, codes};
+use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio_util::task::TaskTracker;
@@ -26,6 +33,23 @@ use crate::hub::Hub;
 
 /// Pause after a failed `accept` (e.g. out of file descriptors) before trying again.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
+/// How much is read, and how long, from a client that has its answer and still sends.
+const REST_BYTES: usize = 2 * 1024 * 1024;
+const REST_TIME: Duration = Duration::from_secs(2);
+
+/// With every request: whether its connection was answered before the whole request was read.
+#[derive(Clone, Default)]
+pub(crate) struct Unread(Arc<AtomicBool>);
+
+impl Unread {
+    pub(crate) fn set(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    fn is_set(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
 
 /// Serves `app` on `listener` until shutdown, then waits for open connections to finish.
 pub async fn serve(hub: Arc<Hub>, listener: TcpListener, app: Router) {
@@ -55,28 +79,58 @@ pub async fn serve(hub: Arc<Hub>, listener: TcpListener, app: Router) {
             continue;
         };
         let _ = tcp.set_nodelay(true);
-        let service = TowerToHyperService::new(app.clone());
-        let conn = builder
+        let unread = Unread::default();
+        let service = {
+            let app = TowerToHyperService::new(app.clone());
+            let unread = unread.clone();
+            service_fn(move |mut request: hyper::Request<Incoming>| {
+                request.extensions_mut().insert(unread.clone());
+                app.call(request)
+            })
+        };
+        let mut conn = builder
             .serve_connection(TokioIo::new(tcp), service)
             .with_upgrades();
         let stop = stop.clone();
         connections.spawn(async move {
-            let mut conn = std::pin::pin!(conn);
             let served = tokio::select! {
-                served = conn.as_mut() => served,
+                served = &mut conn => served,
                 () = stop.cancelled() => {
-                    conn.as_mut().graceful_shutdown();
-                    conn.await
+                    Pin::new(&mut conn).graceful_shutdown();
+                    (&mut conn).await
                 }
             };
             if let Err(e) = served {
                 tracing::debug!(error = %e, "an HTTP connection ended with an error");
             }
+            // A WebSocket has taken the socket with it (`None`).
+            if unread.is_set()
+                && let Some(parts) = conn.into_parts()
+            {
+                read_rest(parts.io.into_inner()).await;
+            }
             drop(slot);
         });
     }
+    // New connections are refused from now on, and do not wait for an answer.
+    drop(listener);
     connections.close();
     connections.wait().await;
+}
+
+/// Reads what a client still sends after its answer, until it hangs up.
+async fn read_rest(mut tcp: TcpStream) {
+    let mut buffer = vec![0; 16 * 1024];
+    let mut left = REST_BYTES;
+    let reading = async {
+        while left > 0 {
+            match tcp.read(&mut buffer).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => left = left.saturating_sub(n),
+            }
+        }
+    };
+    let _ = tokio::time::timeout(REST_TIME, reading).await;
 }
 
 /// Tells a connection over the cap why it is closed (best effort: never waits).

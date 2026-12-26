@@ -8,7 +8,7 @@ Everything that puts the backend (`crates/stream-server`) on its AWS host and po
 or an agent runs it by hand; merging to `main` deploys nothing. The website is not here: it is on Vercel
 (see [web/](../web/README.md)).
 
-The relay runs at <https://api.stream.teamofsilicons.com>: HTTPS and WebSocket on TCP 443, QUIC on UDP 443.
+The relay runs at <https://backend.stream.teamofsilicons.com>: HTTPS and WebSocket on TCP 443, QUIC on UDP 443.
 
 ## How it works
 
@@ -32,7 +32,7 @@ python3 -m unittest discover -s deploy -p 'test_*.py'
 ```
 
 **Settings and addresses:** `stream.env` holds the relay's settings, without secrets. The public host name
-is written in many files here, so change them together: `grep -rl api.stream deploy` lists them. The one
+is written in many files here, so change them together: `grep -rl backend.stream deploy` lists them. The one
 secret, `ACCOUNTS_APP_SECRET`, is in AWS Secrets Manager.
 
 **Where data is kept:** room names and rules, in `/var/lib/silicon-stream/rooms.json` on the host.
@@ -51,7 +51,7 @@ Frames are never stored.
 - **One host**: CloudFormation stack `silicon-stream-production` (`stack.json`), region
   **us-west-2**: an on-demand t4g.micro (Ubuntu 24.04
   ARM64, encrypted 16 GiB gp3 root volume kept on termination, IMDSv2 only, termination protection
-  on), Elastic IP **52.40.162.42**, a security group open only for TCP 80 and 443 and UDP 443, an
+  on), an Elastic IP (in the stack outputs), a security group open only for TCP 80 and 443 and UDP 443, an
   instance role (SSM, read the runtime secret, read `releases/*` in the release bucket) and the
   private, encrypted, versioned release bucket (names and ids are in the stack's outputs).
   The runtime secret is `silicon-stream/production/runtime` in Secrets Manager
@@ -64,7 +64,7 @@ Frames are never stored.
   protection is off for spot, which EC2 does not allow. Changing `MarketType` replaces the
   instance: copy `/var/lib/silicon-stream/rooms.json` first and run the install on the new one
   (the EIP stays with the stack, so DNS stays).
-- **Caddy** (`Caddyfile`, installed as `/etc/silicon-stream-caddy/Caddyfile`, user `stream-caddy`) terminates TLS for api.stream.teamofsilicons.com,
+- **Caddy** (`Caddyfile`, installed as `/etc/silicon-stream-caddy/Caddyfile`, user `stream-caddy`) terminates TLS for backend.stream.teamofsilicons.com,
   gets the certificate (Let's Encrypt; ZeroSSL as Caddy's fallback) and proxies HTTP/1.1 and
   WebSocket to `127.0.0.1:8780`. HTTP/3 is off so UDP 443 stays free for QUIC. Its admin API is a
   Unix socket in `/run/silicon-stream-caddy/`.
@@ -84,14 +84,14 @@ Frames are never stored.
 
 ## Release
 
-The public API guide is available at `/v1/interface.md`, with the HTTP contract at `/openapi.json` and the realtime protocol at `/v1/protocol.md`. Publish the guide URL in the Stream app’s Interface settings. The relay uses `ACCOUNTS_APP_SECRET` for app-token introspection and user-bound Contacts proofs. Organization access comes from the work account’s Stream token. `STREAM_CONTACTS_API_URL` and `STREAM_ORGANIZATIONS_API_URL` default to their production service origins.
+The public API guide is available at `/v1/interface.md`, with the HTTP contract at `/openapi.json` and the realtime protocol at `/v1/protocol.md`. Publish the guide URL in the Stream app’s Interface settings. The relay uses `ACCOUNTS_APP_SECRET` for app-token introspection and user-bound Contacts proofs. Organization access comes from the work account’s Stream token. `SILICON_ACCOUNTS_BACKEND_URL`, `SILICON_CONTACTS_BACKEND_URL` and `SILICON_ORGANIZATIONS_BACKEND_URL` default to the production services; the issuer and signing keys come from the `/.well-known/openid-configuration` of the Accounts service.
 
-The runtime settings enable Ting invitations with `STREAM_TING_API_URL` and
-`STREAM_PUBLIC_WEB_URL`. They reuse the Stream app's existing Accounts secret. The first
+The runtime settings enable Ting invitations with `SILICON_TING_BACKEND_URL`; their links
+lead to `SILICON_STREAM_URL` (the website). They reuse the Stream app's existing Accounts secret. The first
 owner invitation registers `silicon-stream.roomInvitation` through a `types.manage` app
 proof; the recipient must explicitly enable Stream notifications. No stored account
 subscription is created just by deploying or opening a room. To disable notifications
-without affecting relay traffic, remove `STREAM_TING_API_URL` and restart Stream.
+without affecting relay traffic, remove `SILICON_TING_BACKEND_URL` and restart Stream.
 
 1. Build on this Mac (Zig 0.16 ships with the cargo-zigbuild tool):
 
@@ -129,17 +129,17 @@ without affecting relay traffic, remove `STREAM_TING_API_URL` and restart Stream
    The installer checks every bundled file against `build.json`, writes the configuration, units
    and secret file, switches `/opt/silicon-stream/current`, restarts Caddy, waits for the
    certificate, syncs it, (re)starts stream-server and checks `/healthz`, `/v1/meta` (QUIC host
-   api.stream.teamofsilicons.com, port 443) and public HTTPS. The installed and previous release
+   backend.stream.teamofsilicons.com, port 443) and public HTTPS. The installed and previous release
    are in `/etc/silicon-stream/deployed.json` and `/opt/silicon-stream/previous-release`. To roll
    back, point `current` at the previous release and restart `silicon-stream`.
 
 ## DNS
 
-Live since 2026-11-01: `api.stream` A 52.40.162.42 and `stream` A 76.76.21.21, added by hand in the
-Namecheap dashboard (the API refused this Mac's rotating egress, see below). Do not re-apply them
-with `dns.py`: the zone already has them, and every write replaces the whole zone.
+`stream` (A 76.76.21.21) is live. `backend.stream` (A record with the Elastic IP) has to be added before a release
+that answers to it is installed: Caddy cannot get the certificate until the name points at the host.
+The relay then stops answering to its earlier name, `api.stream`, whose record can be removed by hand.
 
-`dns.py` owns both Stream hosts and adds only them to the Namecheap zone: `api.stream` (A, the
+`dns.py` owns both Stream hosts and adds only them to the Namecheap zone: `backend.stream` (A, the
 EIP) and `stream` (the website on Vercel project `silicon-stream-web`: `--web-a 76.76.21.21`, what
 Vercel asks for, or `--web-cname` with a project-specific vercel-dns target). It is the only DNS
 writer for Stream:
@@ -157,14 +157,14 @@ and are never printed; `ClientIp` is this machine's current public IP (`--client
 Namecheap answers only whitelisted source IPs (error 1011150 otherwise). This Mac's egress rotates
 across a pool of addresses per connection, so a single whitelisted address is not enough: either
 whitelist the addresses in use, run from a host with a fixed address, or add the records by hand
-in the Namecheap dashboard (Advanced DNS: `A api.stream 52.40.162.42`, `A stream 76.76.21.21`).
+in the Namecheap dashboard (Advanced DNS: `A backend.stream` with the Elastic IP, `A stream 76.76.21.21`).
 Namecheap replaces the whole zone, so never run two DNS writers at once.
 
 ## Operate
 
 ```sh
 python3 deploy/ssm.py $INSTANCE <(printf 'systemctl status silicon-stream silicon-stream-caddy --no-pager\njournalctl -u silicon-stream -n 50 --no-pager\nfree -m\n')
-curl -s https://api.stream.teamofsilicons.com/v1/meta
+curl -s https://backend.stream.teamofsilicons.com/v1/meta
 ```
 
 Backups: the only state is `rooms.json` (room names and rules; frames are never stored). It is

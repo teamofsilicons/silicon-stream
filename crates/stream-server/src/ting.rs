@@ -16,35 +16,18 @@ use tokio::sync::{Mutex, Semaphore};
 use uuid::Uuid;
 
 use crate::accounts::{Identity, LookupError};
-use crate::config::{AppSecret, Config};
-use crate::http::{Failure, bearer, owned};
+use crate::cluster::{Place, Unavailable};
+use crate::config::{AppSecret, Config, check_origin};
+use crate::http::{Failure, Joinable, bearer, owned};
 use crate::hub::Hub;
+use crate::live::LiveRoom;
+use crate::rooms::RoomConfig;
 
 type Result<T> = std::result::Result<T, Failure>;
 
-pub(crate) fn check_origin(raw: &str) -> anyhow::Result<()> {
-    let url = url::Url::parse(raw)?;
-    let local = match url.host() {
-        Some(url::Host::Domain(host)) => host == "localhost",
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    };
-    anyhow::ensure!(
-        url.scheme() == "https" || (url.scheme() == "http" && local),
-        "notification URLs require HTTPS (or loopback HTTP)"
-    );
-    anyhow::ensure!(
-        url.host().is_some()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none()
-            && url.path() == "/",
-        "notification URLs must be origins without credentials, paths, queries, or fragments"
-    );
-    Ok(())
-}
+/// Most notifications of one account in a [`MINUTE`].
+const MOST_PER_MINUTE: u32 = 30;
+const MINUTE: Duration = Duration::from_secs(60);
 
 pub(crate) struct Ting {
     origin: String,
@@ -63,7 +46,7 @@ fn unavailable() -> Failure {
         "notifications_unavailable",
         "Stream notifications are not configured.",
     )
-    .hint("The operator must set STREAM_TING_API_URL and ACCOUNTS_APP_SECRET.")
+    .hint("The operator must set SILICON_TING_BACKEND_URL and ACCOUNTS_APP_SECRET.")
 }
 
 fn upstream() -> Failure {
@@ -77,7 +60,7 @@ fn upstream() -> Failure {
 
 impl Ting {
     pub(crate) fn new(config: &Config) -> anyhow::Result<Option<Self>> {
-        let Some(origin) = &config.ting_api_url else {
+        let Some(origin) = &config.ting_backend_url else {
             return Ok(None);
         };
         check_origin(origin)?;
@@ -90,8 +73,7 @@ impl Ting {
             app_id: config.accounts_app_id.clone(),
             secret,
             accounts: AccountsClient::builder()
-                .base_url(&config.accounts_url)
-                .allow_insecure_http(config.accounts_allow_http)
+                .base_url(config.accounts())
                 .timeout(Duration::from_secs(10))
                 .max_retries(0)
                 .build()?,
@@ -112,22 +94,35 @@ impl Ting {
         format!("{}.roomInvitation", self.app_id)
     }
 
-    fn rate(&self, who: silicon_stream_proto::AccountUuid) -> Result<()> {
-        let mut rates = crate::sync::lock(&self.rates);
-        let (since, count) = rates.get_or_insert_mut(who, || (Instant::now(), 0));
-        if since.elapsed() >= Duration::from_secs(60) {
-            *since = Instant::now();
-            *count = 0;
-        }
-        if *count >= 30 {
+    /// Counts one more notification of this account, over all copies.
+    async fn rate(&self, hub: &Hub, who: silicon_stream_proto::AccountUuid) -> Result<()> {
+        let allowed = match &hub.cluster {
+            Some(cluster) => cluster
+                .store()
+                .count_invitation(&who.to_string(), MOST_PER_MINUTE, MINUTE)
+                .await
+                .map_err(Unavailable::from)?,
+            None => self.rate_here(who),
+        };
+        if !allowed {
             return Err(Failure::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 "notification_rate_limit",
                 "Wait a minute before sending more notifications.",
             ));
         }
-        *count += 1;
         Ok(())
+    }
+
+    fn rate_here(&self, who: silicon_stream_proto::AccountUuid) -> bool {
+        let mut rates = crate::sync::lock(&self.rates);
+        let (since, count) = rates.get_or_insert_mut(who, || (Instant::now(), 0));
+        if since.elapsed() >= MINUTE {
+            *since = Instant::now();
+            *count = 0;
+        }
+        *count += 1;
+        *count <= MOST_PER_MINUTE
     }
 
     async fn proof(&self, scope: &str, subject: Option<&str>) -> Result<String> {
@@ -265,7 +260,7 @@ pub(crate) async fn enable(
     headers: HeaderMap,
 ) -> Result<Json<Value>> {
     let ting = hub.ting.as_ref().ok_or_else(unavailable)?;
-    ting.rate(identity.account.uuid)?;
+    ting.rate(&hub, identity.account.uuid).await?;
     let _slot = ting.slots.try_acquire().map_err(|_| {
         Failure::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -294,7 +289,12 @@ pub(crate) async fn invite(
     Path(raw): Path<String>,
     body: std::result::Result<Json<InviteRequest>, JsonRejection>,
 ) -> Result<Json<InviteReceipt>> {
-    let (room, config) = owned(&hub, &raw, &identity).await?;
+    let Joinable { room, config, .. } = owned(&hub, &raw, &identity).await?;
+    let room = InvitedTo {
+        hub: &hub,
+        room,
+        config: &config,
+    };
     let Json(body) = body.map_err(|e| Failure::json(&e))?;
     if body.request_id.is_nil()
         || body.message.len() > 1000
@@ -314,7 +314,7 @@ pub(crate) async fn invite(
             "Use a nonzero request_id, a message of at most 1000 bytes, and a Ting receiver ID (recv_…), not a Stream session UUID.",
         ));
     }
-    active_source(&room, &identity, &body)?;
+    room.active_source(&identity, &body).await?;
     if let Some(target) = body.recipient.strip_prefix("team:") {
         let (org, team) = target.split_once('/').ok_or_else(invalid_team)?;
         if body.ting_session_id.is_some()
@@ -346,14 +346,14 @@ pub(crate) async fn invite(
                 proof = ting.proof("tings.send", None).await?;
                 checked = Instant::now();
             }
-            active_source(&room, &identity, &body)?;
+            room.active_source(&identity, &body).await?;
             let membership = roster.membership(recipient, &hub.config.accounts_app_id);
             let still_on_team = roster
                 .teams
                 .iter()
                 .any(|t| t.id == team && t.members.contains(&recipient));
             if !still_on_team
-                || !room.with_config(|c| {
+                || !room.now().await?.is_some_and(|c| {
                     c.organization
                         .as_ref()
                         .is_some_and(|o| o.id == org && o.teams.contains_key(team))
@@ -366,7 +366,7 @@ pub(crate) async fn invite(
                 &hub,
                 ting,
                 &proof,
-                &room,
+                config.id,
                 &identity,
                 &body,
                 recipient,
@@ -413,8 +413,9 @@ pub(crate) async fn invite(
         } else {
             None
         };
-        active_source(&room, &identity, &body)?;
-        if !room.with_config(|c| c.access(recipient.uuid, membership.as_ref()).read) {
+        room.active_source(&identity, &body).await?;
+        let config = room.now().await?.ok_or_else(Failure::not_found)?;
+        if !config.access(recipient.uuid, membership.as_ref()).read {
             return Err(Failure::new(
                 StatusCode::FORBIDDEN,
                 "recipient_cannot_join",
@@ -430,7 +431,7 @@ pub(crate) async fn invite(
         &hub,
         ting,
         &proof,
-        &room,
+        config.id,
         &identity,
         &body,
         recipient.uuid,
@@ -443,16 +444,39 @@ pub(crate) async fn invite(
     }))
 }
 
-fn active_source(
-    room: &crate::live::LiveRoom,
-    identity: &Identity,
-    body: &InviteRequest,
-) -> Result<()> {
-    if room.config_versioned().is_none() {
-        return Err(Failure::not_found());
+/// The room somebody is invited to. It may change or go away while invitations are sent.
+struct InvitedTo<'a> {
+    hub: &'a Hub,
+    room: Option<Arc<LiveRoom>>,
+    config: &'a RoomConfig,
+}
+
+impl InvitedTo<'_> {
+    /// Its settings right now; `None` when it is gone.
+    async fn now(&self) -> Result<Option<RoomConfig>> {
+        if let Some(room) = &self.room
+            && !room.has_moved()
+        {
+            return Ok(room.config_versioned().map(|(config, _)| config));
+        }
+        Ok(match self.hub.find(self.config.id).await? {
+            Place::Here(room) => room.config_versioned().map(|(config, _)| config),
+            Place::Nowhere(config) => Some(config),
+            Place::NoRoom => None,
+            Place::Elsewhere(_) => return Err(Failure::moved()),
+        })
     }
-    if let Some(source) = body.from_session {
-        let active = matches!(room.live_full(), RoomLive::Full { members,.. } if members.iter().any(|m| m.session == source && m.uuid == identity.account.uuid));
+
+    /// The room is there, and so is the session the invitation says it comes from.
+    async fn active_source(&self, identity: &Identity, body: &InviteRequest) -> Result<()> {
+        if self.now().await?.is_none() {
+            return Err(Failure::not_found());
+        }
+        let Some(source) = body.from_session else {
+            return Ok(());
+        };
+        let live = self.room.as_ref().map(|room| room.live_full());
+        let active = matches!(live, Some(RoomLive::Full { members, .. }) if members.iter().any(|m| m.session == source && m.uuid == identity.account.uuid));
         if !active {
             return Err(Failure::new(
                 StatusCode::CONFLICT,
@@ -460,8 +484,8 @@ fn active_source(
                 "Your originating Stream session is no longer active in this room.",
             ));
         }
+        Ok(())
     }
-    Ok(())
 }
 
 async fn publisher<'a>(
@@ -469,7 +493,7 @@ async fn publisher<'a>(
     identity: &Identity,
 ) -> Result<(&'a Ting, String, tokio::sync::SemaphorePermit<'a>)> {
     let ting = hub.ting.as_ref().ok_or_else(unavailable)?;
-    ting.rate(identity.account.uuid)?;
+    ting.rate(hub, identity.account.uuid).await?;
     let _slot = ting.slots.try_acquire().map_err(|_| {
         Failure::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -495,23 +519,20 @@ async fn publish(
     hub: &Hub,
     ting: &Ting,
     proof: &str,
-    room: &crate::live::LiveRoom,
+    room: Uuid,
     identity: &Identity,
     body: &InviteRequest,
     recipient: silicon_stream_proto::AccountUuid,
     team: Option<&str>,
 ) -> Result<Value> {
     let mut notification = json!({"type":ting.type_name(),"for":recipient,"from":identity.account.uuid,
-        "key":format!("stream:{}:{}:{}", identity.account.uuid, room.id(), body.request_id),
-        "data":{"room_id":room.id(),"request_id":body.request_id,"message":body.message,"from_session":body.from_session},
-        "metadata":{"url":format!("{}/streams/{}",hub.config.public_web_url.trim_end_matches('/'),room.id())}});
+        "key":format!("stream:{}:{}:{}", identity.account.uuid, room, body.request_id),
+        "data":{"room_id":room,"request_id":body.request_id,"message":body.message,"from_session":body.from_session},
+        "metadata":{"url":format!("{}/streams/{}",hub.config.stream_url.trim_end_matches('/'),room)}});
     if let Some(team) = team {
         notification["key"] = json!(format!(
             "stream:{}:{}:{}:{}",
-            identity.account.uuid,
-            room.id(),
-            body.request_id,
-            recipient
+            identity.account.uuid, room, body.request_id, recipient
         ));
         notification["metadata"]["team"] = json!(team);
     }

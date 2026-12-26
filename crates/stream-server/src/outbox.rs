@@ -16,10 +16,14 @@
 //! track: the writer then calls [`Outbox::refuse`], queued frames of the track are dropped
 //! and later ones are not queued (nor counted as delivered) until the track closes.
 //!
+//! While the room's [`Gate`] is closed (its copy may not own it any more) nothing is given to
+//! the writer except answers to pings and the end of the session.
+//!
 //! Payloads are `Bytes` handles already in the listener's wire encoding, so fan-out clones a
 //! refcount, never the data.
 
 use std::collections::{HashSet, VecDeque};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -27,6 +31,7 @@ use silicon_stream_proto::{KickReason, ServerMsg};
 use tokio::sync::Notify;
 use tokio_util::sync::{CancellationToken, WaitForCancellationFuture};
 
+use crate::lease::Gate;
 use crate::sync::lock;
 
 /// Most control messages waiting for one session before it counts as too slow.
@@ -64,8 +69,11 @@ pub enum Close {
     Leave,
     /// The connection is gone (or going): close quietly.
     Disconnected,
-    /// The server is shutting down.
+    /// The server is shutting down (or gives this room to another copy).
     Shutdown,
+    /// Another copy runs this room now: like [`Close::Shutdown`] for the client, but nothing
+    /// that is still waiting anywhere may reach it any more.
+    Lost,
 }
 
 /// An item of the ordered queue.
@@ -136,6 +144,10 @@ pub struct Outbox {
     /// Something was queued on the lossy queue (or the outbox closed).
     lossy_ready: Notify,
     closed: CancellationToken,
+    /// Set when the session joins its room.
+    gate: OnceLock<Arc<Gate>>,
+    /// Ends the connection at once (see [`Outbox::on_lost`]).
+    cut: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl Outbox {
@@ -148,6 +160,44 @@ impl Outbox {
             ready: Notify::new(),
             lossy_ready: Notify::new(),
             closed: CancellationToken::new(),
+            gate: OnceLock::new(),
+            cut: OnceLock::new(),
+        }
+    }
+
+    /// From now on, gives the writer only what may pass `gate`.
+    pub fn hold_to(&self, gate: Arc<Gate>) {
+        let _ = self.gate.set(gate);
+    }
+
+    /// `cut` ends the connection and drops everything that waits in it. It runs inside
+    /// [`Outbox::close`] with [`Close::Lost`], not in some task a moment later: right after it
+    /// this copy's packets may go out again.
+    pub fn on_lost(&self, cut: impl Fn() + Send + Sync + 'static) {
+        let _ = self.cut.set(Box::new(cut));
+    }
+
+    /// Runs a write, every step of it only while the room's gate is open.
+    pub async fn write<F: Future>(&self, work: F) -> F::Output {
+        match self.gate.get() {
+            Some(gate) => gate.during(work).await,
+            None => work.await,
+        }
+    }
+
+    /// Whether the room's gate is open (or there is no room yet).
+    pub fn open(&self) -> bool {
+        self.gate.get().is_none_or(|gate| gate.open())
+    }
+
+    /// Waits for `queued`, or, while the gate is closed, for it to open.
+    async fn wait(&self, queued: impl Future<Output = ()>) {
+        match self.gate.get() {
+            Some(gate) if !gate.open() => tokio::select! {
+                () = gate.wait() => {}
+                () = queued => {}
+            },
+            _ => queued.await,
         }
     }
 
@@ -247,6 +297,11 @@ impl Outbox {
     /// Starts closing the session (the first close wins). Queued items are discarded by the
     /// writer, which then sends what `close` calls for.
     pub fn close(&self, close: Close) {
+        if matches!(close, Close::Lost)
+            && let Some(cut) = self.cut.get()
+        {
+            cut();
+        }
         let mut s = lock(&self.state);
         if s.close.is_none() {
             s.close = Some(close);
@@ -287,10 +342,13 @@ impl Outbox {
             if let Some(next) = self.try_next() {
                 return next;
             }
-            tokio::select! {
-                () = self.ready.notified() => {}
-                () = self.lossy_ready.notified() => {}
-            }
+            self.wait(async {
+                tokio::select! {
+                    () = self.ready.notified() => {}
+                    () = self.lossy_ready.notified() => {}
+                }
+            })
+            .await;
         }
     }
 
@@ -301,7 +359,7 @@ impl Outbox {
             if let Some(next) = self.try_next_ordered() {
                 return next;
             }
-            self.ready.notified().await;
+            self.wait(self.ready.notified()).await;
         }
     }
 
@@ -311,7 +369,7 @@ impl Outbox {
             if let Some(next) = self.try_next_lossy() {
                 return next;
             }
-            self.lossy_ready.notified().await;
+            self.wait(self.lossy_ready.notified()).await;
         }
     }
 
@@ -319,6 +377,9 @@ impl Outbox {
         let mut s = lock(&self.state);
         if let Some(close) = &s.close {
             return Some(Next::Closed(close.clone()));
+        }
+        if !self.open() {
+            return s.pop_sign_of_life();
         }
         let front_is_control = matches!(s.ordered.front(), Some(Item::Control(_)));
         let take_lossy =
@@ -337,6 +398,9 @@ impl Outbox {
         if let Some(close) = &s.close {
             return Some(Next::Closed(close.clone()));
         }
+        if !self.open() {
+            return s.pop_sign_of_life();
+        }
         s.pop_ordered()
     }
 
@@ -344,6 +408,9 @@ impl Outbox {
         let mut s = lock(&self.state);
         if let Some(close) = &s.close {
             return Some(Next::Closed(close.clone()));
+        }
+        if !self.open() {
+            return None;
         }
         s.pop_lossy()
     }
@@ -365,6 +432,16 @@ impl State {
             self.dropped += 1;
         }
         None
+    }
+
+    /// An answer to the client's ping: it says something about the connection, not the room.
+    fn pop_sign_of_life(&mut self) -> Option<Next> {
+        let at = self
+            .ordered
+            .iter()
+            .position(|item| matches!(item, Item::Control(ServerMsg::Pong { .. })))?;
+        self.control -= 1;
+        self.ordered.remove(at).map(Next::Item)
     }
 
     fn pop_ordered(&mut self) -> Option<Next> {
@@ -395,6 +472,41 @@ fn too_slow(what: &str) -> Close {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lease::Lease;
+
+    #[tokio::test]
+    async fn a_closed_gate_holds_everything_but_signs_of_life() {
+        let out = Outbox::new(Wire::Ws, limits());
+        let lease = Arc::new(Lease::over());
+        out.hold_to(Arc::new(Gate::new(lease.clone())));
+        out.push_control(ServerMsg::AccessChanged { can_send: true });
+        out.push_reliable(1, Bytes::from_static(b"r"));
+        out.push_lossy(Bytes::from_static(b"l"));
+        out.push_control(ServerMsg::Pong { n: 7 });
+        assert!(matches!(
+            out.next().await,
+            Next::Item(Item::Control(ServerMsg::Pong { n: 7 }))
+        ));
+        let held = tokio::time::timeout(Duration::from_millis(30), out.next()).await;
+        assert!(held.is_err(), "{held:?}");
+        lease.extend(Instant::now() + Duration::from_secs(5));
+        assert!(matches!(
+            out.next().await,
+            Next::Item(Item::Control(ServerMsg::AccessChanged { .. }))
+        ));
+        assert!(matches!(
+            out.next().await,
+            Next::Lossy(_) | Next::Item(Item::Reliable { .. })
+        ));
+        // The end of the session passes a closed gate too.
+        let lost = Outbox::new(Wire::Ws, limits());
+        let gate = Arc::new(Gate::new(Arc::new(Lease::forever())));
+        lost.hold_to(gate.clone());
+        lost.push_reliable(1, Bytes::from_static(b"r"));
+        gate.end();
+        lost.close(Close::Lost);
+        assert!(matches!(lost.next().await, Next::Closed(Close::Lost)));
+    }
 
     fn limits() -> QueueLimits {
         QueueLimits {

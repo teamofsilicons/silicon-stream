@@ -2,9 +2,8 @@
 //! server: an Ed25519 key, a JWKS with its public half, and an EdDSA JWT with `aud = silicon-stream`.
 //! A fake Accounts serves the JWKS at `/.well-known/jwks.json`.
 //!
-//! Note: `AppClient::verify_access_token_locally` checks signature, `exp` and `aud` only; to
-//! also check `iss` (DESIGN §3, `ACCOUNTS_ISSUER`) call `verify_access_token` with
-//! `VerifyOptions::for_app("silicon-stream").with_issuer(..)`, as below.
+//! Note: the issuer (DESIGN §3, the one Accounts publishes) is always checked: it belongs to the
+//! key set, or is named with `VerifyOptions::for_app("silicon-stream").with_issuer(..)`.
 
 // Helper functions in integration tests are not covered by clippy.toml's allow-unwrap-in-tests.
 #![allow(clippy::unwrap_used)]
@@ -50,7 +49,7 @@ fn sign(key: &EncodingKey, kid: &str, claims: &serde_json::Value) -> String {
 #[test]
 fn minted_tokens_verify_like_real_ones() {
     let (key, jwk) = keypair(7, "k1");
-    let jwks = Jwks::new(vec![jwk]);
+    let jwks = Jwks::new(ISSUER, vec![jwk]);
     let options = VerifyOptions::for_app(silicon_stream_proto::APP_ID).with_issuer(ISSUER);
 
     let claims =
@@ -68,6 +67,11 @@ fn minted_tokens_verify_like_real_ones() {
     assert!(
         verify_access_token(&jwks, &mint(&other, "k2", "silicon-stream", 600), &options).is_err()
     );
+
+    // Signed with the same key, but by another Accounts.
+    let mut elsewhere = claims_for("silicon-stream", 600);
+    elsewhere["iss"] = "https://accounts.example".into();
+    assert!(verify_access_token(&jwks, &sign(&key, "k1", &elsewhere), &options).is_err());
 
     // An OIDC `id_token` has the same key and audience but no `mid` or `fid`.
     for missing in ["mid", "fid"] {

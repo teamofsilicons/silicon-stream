@@ -59,7 +59,7 @@ async fn organization_grants_and_current_membership_reach_http_ws_and_quic() {
     })).with_state((active.clone(),transferred.clone()));
     let (url, fixture) = serve(app).await;
     let server = TestServer::start_with(|config| {
-        config.organizations_api_url = url;
+        config.organizations_backend_url = url;
         config.max_rooms_per_owner = 1;
         config.authority_interval = Duration::from_millis(120);
     })
@@ -239,7 +239,7 @@ async fn contact_proofs_limit_each_address_book_and_rank_across_pages() {
             }),
         );
     let (url, fixture) = serve(app).await;
-    let server = TestServer::start_with(|config| config.contacts_api_url = url).await;
+    let server = TestServer::start_with(|config| config.contacts_backend_url = url).await;
     let search = "/v1/people?contacts=true&saved_only=true&q=alyl";
     let (status, v) = server.get(search, &ALICE).await;
     assert_eq!(status, StatusCode::OK, "{v}");

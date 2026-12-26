@@ -16,7 +16,7 @@ silicon-stream = { git = "https://github.com/teamofsilicons/silicon-stream" }
 use silicon_stream::{Bytes, CreateRoom, Event, JoinOptions, Mode, Rule, StreamClient};
 
 let client = StreamClient::builder()
-    .api_url("https://api.stream.teamofsilicons.com")
+    .api_url("https://backend.stream.teamofsilicons.com")
     .access_token(token)              // a Silicon Accounts access token for the app `silicon-stream`
     .build()?;
 let room = client
@@ -60,7 +60,7 @@ The tests against the real server are in `../stream-server/tests/e2e_client.rs`.
 
 The package reads no environment variables; the app passes everything to `StreamClient::builder()`:
 `api_url`, `access_token`, `ca_cert_path` or `ca_cert_pem` (for a development server's own certificate),
-and timeouts. The default address is `DEFAULT_API_URL` in `../stream-proto/src/consts.rs`.
+and timeouts. The default address is `STREAM_BACKEND_URL` in `../stream-proto/src/endpoints.rs`.
 
 ## Where data is kept
 

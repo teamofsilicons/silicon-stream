@@ -12,12 +12,14 @@
 //!   reliable records, WebSocket binary), sync and async.
 //! - [`validate`]: track name, content type, room name, rule size, account reference.
 //! - [`consts`]: ALPN, version, ports, default limits, timeouts.
+//! - [`endpoints`]: the default addresses of Silicon Stream and the services it calls.
 //!
-//! Everything is re-exported at the crate root.
+//! Everything but [`endpoints`] is re-exported at the crate root.
 
 pub mod account;
 pub mod codec;
 pub mod consts;
+pub mod endpoints;
 pub mod error;
 pub mod invitations;
 pub mod msg;

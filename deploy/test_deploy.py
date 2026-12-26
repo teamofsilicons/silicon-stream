@@ -32,7 +32,7 @@ class DnsTests(unittest.TestCase):
     def test_adds_only_missing_stream_records_and_keeps_the_rest(self):
         before = zone(("@", "A", "1.2.3.4"), ("write", "CNAME", "x.vercel-dns-017.com"))
         planned, additions = dns.plan(before, "3.3.3.3", None)
-        self.assertEqual([(r["Name"], r["Type"], r["Address"]) for r in additions], [("api.stream", "A", "3.3.3.3")])
+        self.assertEqual([(r["Name"], r["Type"], r["Address"]) for r in additions], [("backend.stream", "A", "3.3.3.3")])
         self.assertEqual(planned["records"][:2], before["records"])
         _, more = dns.plan(planned, "3.3.3.3", ("A", "76.76.21.21"))
         self.assertEqual([(r["Name"], r["Type"], r["Address"]) for r in more], [("stream", "A", "76.76.21.21")])
@@ -42,7 +42,7 @@ class DnsTests(unittest.TestCase):
 
     def test_conflicts_and_lost_records_fail(self):
         with self.assertRaises(dns.DNSFailure):
-            dns.plan(zone(("api.stream", "A", "9.9.9.9")), "3.3.3.3", None)
+            dns.plan(zone(("backend.stream", "A", "9.9.9.9")), "3.3.3.3", None)
         before = zone(("@", "A", "1.2.3.4"))
         planned, _ = dns.plan(before, "3.3.3.3", None)
         broken = dict(planned, records=[r for r in planned["records"] if r["Name"] != "@"])
@@ -53,7 +53,7 @@ class DnsTests(unittest.TestCase):
 class CertsyncTests(unittest.TestCase):
     def test_newest_pair_across_issuers(self):
         with tempfile.TemporaryDirectory() as d:
-            store, host = Path(d), "api.stream.teamofsilicons.com"
+            store, host = Path(d), "backend.stream.teamofsilicons.com"
             self.assertIsNone(certsync.newest(store / "missing", host))
             for i, issuer in enumerate(["acme-v02.api.letsencrypt.org-directory", "acme.zerossl.com-v2-dv90"]):
                 (store / issuer / host).mkdir(parents=True)
@@ -92,7 +92,7 @@ class BundleTests(unittest.TestCase):
             self.assertTrue((HERE / name).is_file(), name)
         self.assertEqual(sorted(install.UNITS), sorted(Path(n).name for n in package.DEPLOY_FILES if n.startswith("systemd/")))
         env = (HERE / "stream.env").read_text()
-        for line in ["STREAM_QUIC_ADDR=0.0.0.0:443", "STREAM_PUBLIC_QUIC_HOST=api.stream.teamofsilicons.com",
+        for line in ["STREAM_QUIC_ADDR=0.0.0.0:443", "STREAM_PUBLIC_QUIC_HOST=backend.stream.teamofsilicons.com",
                      "STREAM_PUBLIC_QUIC_PORT=443", "STREAM_HTTP_ADDR=127.0.0.1:8780", "ACCOUNTS_APP_ID=silicon-stream"]:
             self.assertIn(line, env)
         self.assertNotIn("ACCOUNTS_APP_SECRET", env.replace("# ACCOUNTS_APP_SECRET", ""))
@@ -102,6 +102,17 @@ class BundleTests(unittest.TestCase):
         caddy = (HERE / "Caddyfile").read_text()
         self.assertIn("protocols h1 h2", caddy)
         self.assertIn("reverse_proxy 127.0.0.1:8780", caddy)
+
+    def test_every_file_names_the_same_host(self):
+        self.assertEqual(install.HOST, certsync.HOST)
+        self.assertIn(install.HOST.removesuffix("." + dns.DOMAIN), dns.OWNED_HOSTS)
+        self.assertIn(f"\n{install.HOST} {{\n", (HERE / "Caddyfile").read_text())
+        # The certificate watch has one line per issuer; stream.env and the rest name the host once or more.
+        self.assertEqual((HERE / "systemd/silicon-stream-certsync.path").read_text().count(f"/{install.HOST}/{install.HOST}.crt"), 2)
+        for name in ["stream.env", "stack.json", "verify-interface.mjs", "verify-ws.mjs"]:
+            self.assertIn(install.HOST, (HERE / name).read_text(), name)
+        source = (HERE.parent / "crates/stream-proto/src/endpoints.rs").read_text()
+        self.assertIn(f'STREAM_BACKEND_URL: &str = "https://{install.HOST}"', source)
 
 
 if __name__ == "__main__":

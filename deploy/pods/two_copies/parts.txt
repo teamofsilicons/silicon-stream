@@ -1,0 +1,19 @@
+# name        copies  needs  what it checks
+saved         1+2     -      what is saved is there at once, at every copy, and also after a restart
+move-data     1+2     -      the old state file arrives in Postgres, and the server uses it
+api           1+2     -      every call in docs/openapi.json: normal, not signed in, somebody else, wrong input
+ws            1+2     -      everybody gets every frame, whichever copy they are on (WebSocket and HTTP)
+quic          1+2     QUIC   the same with QUIC in every mix
+restart       1       -      the only copy stops or breaks during a stream, a new one starts: how long are people away (WebSocket)
+restart-quic  1       QUIC   the same with QUIC
+listen        1+2     QUIC   `silicon-stream listen` comes back by itself after an update
+inner         1+2     -      nobody from outside can say that he is a copy
+race          2       -      two people open the same new room on both copies at the same moment, 50 times (WebSocket)
+race-quic     2       QUIC   the same with QUIC
+stop          2       -      a copy stops during requests, a quiet room and a running stream (WebSocket)
+stop-quic     2       QUIC   the same with QUIC
+limit         2       -      a stopping copy does not wait longer than STREAM_DRAIN_SECONDS
+kill          2       -      a copy breaks without warning (WebSocket)
+kill-quic     2       QUIC   the same with QUIC
+pause         2       -      a copy sleeps, another one takes its room, the first one wakes up: not one old frame (WebSocket)
+pause-quic    2       QUIC   the same with QUIC

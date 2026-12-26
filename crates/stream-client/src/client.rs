@@ -13,9 +13,10 @@ use rustls::pki_types::CertificateDer;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use silicon_stream_proto::endpoints::STREAM_BACKEND_URL;
 use silicon_stream_proto::{
-    AccountRef, CreateRoom, DEFAULT_API_URL, Meta, Mode, Room, RoomList, RuleSpec, SendReceipt,
-    UpdateRoom, validate_content_type, validate_room_name, validate_track_name,
+    AccountRef, CreateRoom, Meta, Mode, Room, RoomList, RuleSpec, SendReceipt, UpdateRoom,
+    validate_content_type, validate_room_name, validate_track_name,
 };
 use uuid::Uuid;
 
@@ -49,7 +50,7 @@ pub const USER_AGENT: &str = concat!("silicon-stream/", env!("CARGO_PKG_VERSION"
 /// use silicon_stream::{CreateRoom, Rule, StreamClient};
 ///
 /// let client = StreamClient::builder()
-///     .api_url("https://api.stream.teamofsilicons.com")
+///     .api_url("https://backend.stream.teamofsilicons.com")
 ///     .access_token(token)
 ///     .build()?;
 /// let room = client
@@ -115,8 +116,8 @@ impl fmt::Debug for StreamClientBuilder {
 }
 
 impl StreamClientBuilder {
-    /// The API base URL, e.g. `https://api.stream.teamofsilicons.com` or
-    /// `http://127.0.0.1:8780` (default [`DEFAULT_API_URL`]). A trailing `/` is ignored; a
+    /// The API base URL, e.g. `https://backend.stream.teamofsilicons.com` or
+    /// `http://127.0.0.1:8780` (default [`STREAM_BACKEND_URL`]). A trailing `/` is ignored; a
     /// path prefix is kept. Plain `http://` is accepted only for this machine (localhost,
     /// 127.0.0.0/8, ::1): the access token travels to this URL.
     pub fn api_url(mut self, url: impl Into<String>) -> Self {
@@ -184,7 +185,7 @@ impl StreamClientBuilder {
     /// Builds the client. Fails on a bad URL, an unreadable or invalid CA certificate, or
     /// a token that cannot be sent in a header.
     pub fn build(self) -> Result<StreamClient> {
-        let api_url = normalize_api_url(self.api_url.as_deref().unwrap_or(DEFAULT_API_URL))?;
+        let api_url = normalize_api_url(self.api_url.as_deref().unwrap_or(STREAM_BACKEND_URL))?;
         if let Some(token) = &self.token {
             bearer(token)?;
         }
@@ -231,7 +232,7 @@ fn normalize_api_url(raw: &str) -> Result<String> {
     let url = url::Url::parse(trimmed).map_err(|e| {
         Error::invalid(
             "invalid_url",
-            format!("the API URL {trimmed:?} is not a valid URL: {e} (e.g. https://api.stream.teamofsilicons.com)"),
+            format!("the API URL {trimmed:?} is not a valid URL: {e} (e.g. {STREAM_BACKEND_URL})"),
         )
     })?;
     if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
@@ -693,7 +694,7 @@ mod tests {
     #[test]
     fn builder_defaults_and_secret_token() {
         let client = StreamClient::builder().build().unwrap();
-        assert_eq!(client.api_url(), DEFAULT_API_URL);
+        assert_eq!(client.api_url(), STREAM_BACKEND_URL);
         assert!(!client.has_access_token());
         let client = StreamClient::builder()
             .api_url("http://127.0.0.1:8780/")

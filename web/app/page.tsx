@@ -1,16 +1,10 @@
 import { Landing } from "@/components/landing/landing";
+import { siteLinks } from "@/lib/server/accounts";
 import { serverEnv } from "@/lib/server/env";
 
 export const dynamic = "force-dynamic";
 
-function apiUrl(): string {
-  try {
-    return serverEnv().streamApiUrl;
-  } catch {
-    return "https://api.stream.teamofsilicons.com";
-  }
-}
-
-export default function Home() {
-  return <Landing apiUrl={apiUrl()} />;
+export default async function Home() {
+  const env = serverEnv();
+  return <Landing apiUrl={env.streamBackendUrl} links={await siteLinks(env)} />;
 }

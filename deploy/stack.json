@@ -1,6 +1,6 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
-  "Description": "Silicon Stream: one ARM64 relay (QUIC on UDP 443, HTTPS and WebSocket through Caddy on TCP 443) at api.stream.teamofsilicons.com. Persistent spot (stop on interruption) or on-demand. Administration uses SSM.",
+  "Description": "Silicon Stream: one ARM64 relay (QUIC on UDP 443, HTTPS and WebSocket through Caddy on TCP 443) at backend.stream.teamofsilicons.com. Persistent spot (stop on interruption) or on-demand. Administration uses SSM.",
   "Parameters": {
     "VpcId": {
       "Type": "AWS::EC2::VPC::Id",
@@ -450,7 +450,7 @@
       }
     },
     "ApiUrl": {
-      "Value": "https://api.stream.teamofsilicons.com"
+      "Value": "https://backend.stream.teamofsilicons.com"
     },
     "MarketType": {
       "Value": {

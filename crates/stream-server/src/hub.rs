@@ -1,6 +1,6 @@
-//! Server-wide shared state: configuration, Accounts, the room registry, the state saver,
-//! the shutdown signal, the connection and per-account session caps, and the HTTP-send idle
-//! sweeper.
+//! What every task of one copy of the server shares: configuration, Accounts, the rooms it runs,
+//! the other copies, the shutdown signal, the connection and per-account session caps, and the
+//! HTTP-send idle sweeper.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -8,16 +8,17 @@ use std::time::{Duration, Instant};
 
 use silicon_stream_proto::AccountUuid;
 use silicon_stream_proto::{Meta, Room, RoomLive};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use crate::accounts::Accounts;
+use crate::cluster::Cluster;
 use crate::config::Config;
 use crate::outbox::{Outbox, QueueLimits, Wire};
 use crate::rooms::{Registry, RoomConfig};
-use crate::state::Saver;
+use crate::store::Store;
 use crate::sync::lock;
 
 /// Shared by every task of the server.
@@ -30,10 +31,11 @@ pub struct Hub {
     pub ting: Option<crate::ting::Ting>,
     pub contacts: crate::contacts::Contacts,
     pub organizations: crate::organizations::Organizations,
-    /// All rooms.
+    /// The rooms this copy runs. Without other copies (`cluster` is `None`): all rooms.
     pub rooms: Arc<Registry>,
-    /// Writes `STREAM_STATE_FILE`.
-    pub saver: Arc<Saver>,
+    /// The other copies, and what all copies share in Postgres. `None` in development mode
+    /// without a database: rooms live in memory.
+    pub cluster: Option<Arc<Cluster>>,
     /// `GET /v1/meta`.
     pub meta: Meta,
     /// Cancelled when the server starts shutting down.
@@ -54,16 +56,16 @@ impl Hub {
         config: Config,
         accounts: Accounts,
         rooms: Arc<Registry>,
-        saver: Arc<Saver>,
+        sessions: Arc<AccountSessions>,
+        cluster: Option<Arc<Cluster>>,
         meta: Meta,
         ting: Option<crate::ting::Ting>,
     ) -> anyhow::Result<Self> {
-        let contacts = crate::contacts::Contacts::new(&config.contacts_api_url)?;
+        let contacts = crate::contacts::Contacts::new(&config.contacts_backend_url)?;
         let organizations = crate::organizations::Organizations::new(
-            &config.organizations_api_url,
+            &config.organizations_backend_url,
             &config.accounts_app_id,
         )?;
-        let sessions = Arc::new(AccountSessions::new(config.max_sessions_per_account));
         let connections = Arc::new(Semaphore::new(config.max_connections as usize));
         Ok(Self {
             config,
@@ -72,7 +74,7 @@ impl Hub {
             ting,
             contacts,
             rooms,
-            saver,
+            cluster,
             meta,
             shutdown: CancellationToken::new(),
             tracker: TaskTracker::new(),
@@ -80,6 +82,17 @@ impl Hub {
             connections,
             http_rooms: Mutex::new(HashSet::new()),
         })
+    }
+
+    /// Whether this copy starts no rooms any more, because it is stopping.
+    pub fn is_stopping(&self) -> bool {
+        self.shutdown.is_cancelled() || self.cluster.as_ref().is_some_and(|c| c.is_draining())
+    }
+
+    /// Whether rooms can be neither read nor changed any more: the server stops, and they are
+    /// only in its memory.
+    pub fn rooms_are_gone(&self) -> bool {
+        self.shutdown.is_cancelled() && self.cluster.is_none()
     }
 
     /// A slot for one more QUIC or WebSocket connection, held for the connection's
@@ -140,27 +153,97 @@ impl Hub {
     }
 }
 
-/// Counts live sessions per account against `STREAM_MAX_SESSIONS_PER_ACCOUNT`.
+/// The account has as many live sessions as it may have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TooManySessions;
+
+/// Counts live sessions per account against `STREAM_MAX_SESSIONS_PER_ACCOUNT`, over all copies.
+///
+/// `live` is what this copy has. The other copies see it in Postgres: a new session is counted
+/// there before it starts, under a lock for the account, so two copies cannot both give away
+/// the last place; an ended one follows right after ([`AccountSessions::share`]).
 pub struct AccountSessions {
     max: u32,
     live: Mutex<HashMap<AccountUuid, u32>>,
+    shared: Option<Shared>,
+}
+
+struct Shared {
+    store: Store,
+    me: Uuid,
+    /// Accounts whose count here may differ from the one in Postgres.
+    changed: Mutex<HashSet<AccountUuid>>,
+    wake: Notify,
 }
 
 impl AccountSessions {
-    /// A counter allowing `max` sessions per account.
+    /// A counter allowing `max` sessions per account, for this program only.
     pub fn new(max: u32) -> Self {
         Self {
             max,
             live: Mutex::new(HashMap::new()),
+            shared: None,
         }
     }
 
-    /// Counts one more session of `account`, released when the permit drops; `None` when
-    /// the account already has the maximum.
+    /// A counter allowing `max` sessions per account over all copies; `me` is this one.
+    pub fn over_all_copies(max: u32, store: Store, me: Uuid) -> Self {
+        Self {
+            shared: Some(Shared {
+                store,
+                me,
+                changed: Mutex::new(HashSet::new()),
+                wake: Notify::new(),
+            }),
+            ..Self::new(max)
+        }
+    }
+
+    /// Counts one more session of `account`, released when the permit drops.
+    ///
+    /// When Postgres does not answer, only the sessions here count: a limit against misuse is
+    /// no reason to keep people out of a room that goes on.
+    pub async fn acquire(
+        self: &Arc<Self>,
+        account: AccountUuid,
+    ) -> Result<SessionPermit, TooManySessions> {
+        let Some(shared) = &self.shared else {
+            return self.try_acquire(account).ok_or(TooManySessions);
+        };
+        let mut permit = None;
+        let counted = shared
+            .store
+            .count_session(&account.to_string(), shared.me, |elsewhere| {
+                permit = self.acquire_beside(account, elsewhere);
+                permit.as_ref().map(|_| self.count(&account))
+            })
+            .await;
+        match counted {
+            Ok(true) => permit.ok_or(TooManySessions),
+            Ok(false) => Err(TooManySessions),
+            Err(e) => {
+                tracing::debug!(error = %e, "a session could not be counted over all copies");
+                let permit = permit.or_else(|| self.try_acquire(account));
+                self.tell_others(account);
+                permit.ok_or(TooManySessions)
+            }
+        }
+    }
+
+    /// Counts one more session of `account` here only, released when the permit drops; `None`
+    /// when the account already has the maximum.
     pub fn try_acquire(self: &Arc<Self>, account: AccountUuid) -> Option<SessionPermit> {
+        self.acquire_beside(account, 0)
+    }
+
+    fn acquire_beside(
+        self: &Arc<Self>,
+        account: AccountUuid,
+        elsewhere: u32,
+    ) -> Option<SessionPermit> {
         let mut live = lock(&self.live);
         let n = live.entry(account).or_insert(0);
-        if *n >= self.max {
+        if n.saturating_add(elsewhere) >= self.max {
             if *n == 0 {
                 live.remove(&account);
             }
@@ -173,10 +256,53 @@ impl AccountSessions {
         })
     }
 
-    /// The account's live sessions.
-    #[cfg(test)]
+    /// The account's live sessions on this copy.
     pub fn count(&self, account: &AccountUuid) -> u32 {
         lock(&self.live).get(account).copied().unwrap_or(0)
+    }
+
+    /// Has the account's count written to Postgres soon.
+    fn tell_others(&self, account: AccountUuid) {
+        if let Some(shared) = &self.shared {
+            lock(&shared.changed).insert(account);
+            shared.wake.notify_one();
+        }
+    }
+
+    /// Has every count written again: Postgres forgot this copy.
+    pub fn tell_all(&self) {
+        let accounts: Vec<AccountUuid> = lock(&self.live).keys().copied().collect();
+        for account in accounts {
+            self.tell_others(account);
+        }
+    }
+
+    /// Writes changed counts to Postgres until `stop`.
+    pub async fn share(self: Arc<Self>, stop: CancellationToken) {
+        let Some(shared) = &self.shared else { return };
+        loop {
+            tokio::select! {
+                () = shared.wake.notified() => {}
+                () = stop.cancelled() => return,
+            }
+            let accounts: Vec<AccountUuid> = lock(&shared.changed).drain().collect();
+            let names: Vec<String> = accounts.iter().map(ToString::to_string).collect();
+            if names.is_empty() {
+                continue;
+            }
+            let written = shared
+                .store
+                .write_sessions(&names, shared.me, || {
+                    accounts.iter().map(|a| self.count(a)).collect()
+                })
+                .await;
+            if let Err(e) = written {
+                tracing::debug!(error = %e, "the session counts could not be written");
+                lock(&shared.changed).extend(accounts);
+                shared.wake.notify_one();
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
     }
 
     /// The message for a session over the limit.
@@ -211,6 +337,8 @@ impl Drop for SessionPermit {
                 live.remove(&self.account);
             }
         }
+        drop(live);
+        self.sessions.tell_others(self.account);
     }
 }
 

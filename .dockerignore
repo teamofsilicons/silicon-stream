@@ -1,0 +1,18 @@
+# A list of what may go into an image build. Everything else stays out, also files that come later:
+# keys, .env files, local data, the website and Git's history.
+*
+!Cargo.toml
+!Cargo.lock
+!crates
+!migrations
+!docs
+!deploy
+deploy/*
+!deploy/pods
+
+# Never, not even in the folders above.
+**/target
+**/.env*
+**/*.pem
+**/*.key
+**/.DS_Store

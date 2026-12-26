@@ -36,8 +36,7 @@ Shared rules for all crates:
 
 Key dependencies: `quinn` 0.11 (rustls 0.23, ring provider), `rcgen` (dev self-signed certs),
 `axum` 0.8 (with `ws`) served by `hyper` 1 (HTTP/1.1, for its timeouts), `tower-http` (CORS,
-body limits), `tokio`, `bytes`, `serde`/`serde_json`, `silicon-accounts-client` 0.9
-(crates.io), `uuid` (v4/v7), `clap` 4, `reqwest` 0.13 (rustls; ring only in the package),
+body limits), `tokio`, `bytes`, `serde`/`serde_json`, `silicon-accounts-client` 0.10, `uuid` (v4/v7), `clap` 4, `reqwest` 0.13 (rustls; ring only in the package),
 `tokio-tungstenite` (tests / CLI not required), `time`.
 
 ---
@@ -90,9 +89,54 @@ receive (unless it joined with `receive: false`). A session never receives its o
 - Frames live only in bounded in-memory queues while being relayed. No history, no replay.
 - With no listeners, frames are accepted and dropped. Senders never need to wait for listeners.
 - Room *configuration* (id, name, owner, rules, timestamps) is not stream data. It is kept in
-  memory and, when `STREAM_STATE_FILE` is set, snapshotted atomically (write temp + rename,
-  0600) on every change and loaded at start, so rooms survive restarts. Live state (sessions,
-  tracks) is never persisted.
+  Postgres (`DATABASE_URL`), so rooms survive restarts. Development mode also runs without
+  Postgres, with rooms in memory. Live state (sessions, tracks) is never persisted.
+
+### 2.3 Several copies
+
+One copy of the server is enough. Several can run side by side with the same Postgres, and it
+does not matter which one a person reaches.
+
+- **A room with people in it lives on one copy, its home** (table `room_homes`). Members, tracks
+  and queues are only there. The first person who may join and does makes the copy they reached
+  the home. The primary key of the table makes two homes impossible.
+- **The other copies pass on** what they get for that room: HTTP requests, WebSocket and QUIC
+  connections, both ways. Between copies QUIC has its own ALPN (`silicon-stream-copy/1`), which
+  is never offered to clients and is not in `/v1/meta`.
+- **Copies prove that they are copies** with `STREAM_COPY_SECRET`: an HMAC over the two copies,
+  the time and the request, or over the keys of the one QUIC connection. Whoever sends such a
+  mark from outside gains nothing by it. The home checks the person's token and access again.
+- **A copy owns its rooms for `STREAM_OWNERSHIP_SECONDS`** (8) at a time. It renews that four
+  times as often and reads in the same transaction which rooms are still its own. Before every
+  single frame that goes out it looks whether that time is over, on a clock that only goes
+  forward. If it is, the frame waits. A copy counts an eighth less for itself (7 of the 8
+  seconds). Another copy can take the room only after the whole time, by the clock of Postgres. So a copy that was paused, is slow or is cut off never sends next to
+  the new home.
+- **After a pause** a copy first asks Postgres, then closes the rooms it lost together with
+  everything that waits in them, and only then goes on. Until then its UDP socket stays silent.
+  What it had handed to the system while the room was still its own is on its way and can still
+  arrive, as with TCP.
+- **Without an answer from Postgres** rooms stand still when their time is over, and go on when
+  it answers again. After three minutes everybody is told to connect again.
+- **When a copy dies**, its rooms can start on another one after `STREAM_OWNERSHIP_SECONDS`.
+  Who joins such a room meanwhile waits for it, 9 seconds at most, and then hears
+  `server_shutdown` and tries again.
+  WebSockets end with it. QUIC has no such sign, so the next copy at the same address answers old
+  connections with a stateless reset: the keys for that come from `STREAM_COPY_SECRET`, each with
+  a label of its own.
+- **When a copy stops** and another one is there, it gives its rooms away one after the other,
+  those with an open track when that closes or after `STREAM_DRAIN_SECONDS`. When there is no
+  other copy it does not wait: everybody is told to connect again at once, and it ends within
+  seconds, 25 at most. In both cases its rooms are free the moment it has ended.
+  HTTP requests that are running are finished, for up to 24 seconds after it was told to stop.
+- **Frames sent while a room changes its copy are lost**, as for everybody who is not connected.
+- The limits of sessions per account and of invitations count all copies together. The counts of
+  people and tracks in lists of rooms can be some seconds old for rooms of other copies.
+- `GET /readyz` answers `200` when a copy can take people: Postgres answers and it is not
+  stopping. `GET /healthz` only says that the program runs.
+
+The clock (`Instant`) stands still on Linux while a whole machine is suspended. Our servers are
+never suspended. Pausing only the program is covered.
 
 ---
 
@@ -101,11 +145,12 @@ receive (unless it joined with `receive: false`). A session never receives its o
 - App id `stream` on Silicon Accounts. The server holds `ACCOUNTS_APP_SECRET`
   (needed for id→uuid lookups). The CLI is a public client (`public_client: true`).
 - Every API call and every session presents a Silicon Accounts **access token** (EdDSA JWT,
-  `aud = silicon-stream`). The server verifies it locally with the JWKS from
-  `{ACCOUNTS_URL}/.well-known/jwks.json` via `silicon_accounts_client`
+  `aud = silicon-stream`). The server verifies it locally with the issuer and signing keys that
+  `{SILICON_ACCOUNTS_BACKEND_URL}/.well-known/openid-configuration` names, via `silicon_accounts_client`
   (`AppClient::verify_access_token_locally`), caching the key set and refetching once (at most
   every 30 s) when verification fails, which is how key rotation shows up. Check `iss` against
-  `ACCOUNTS_ISSUER` (defaults to `ACCOUNTS_URL`). Pattern to copy:
+  that issuer: it is a name (`https://accounts.teamofsilicons.com` in production), never built from
+  the address Accounts is called at. Pattern to copy:
   `crates/calc-api/src/accounts.rs` in Silicon Calc.
 - The server also asks Accounts whether the token is still active, once per token, and
   remembers a yes for 30 s. Live sessions are checked every 60 s beside their frame loop, so a
@@ -273,8 +318,9 @@ rather than `404` or an empty list.
 
 | Method & path | Who | Does |
 |---|---|---|
-| `GET /healthz` | anyone | `ok` |
-| `GET /v1/meta` | anyone | `{app_id:"stream", version, quic:{host,port,alpn}, ws_path, accounts_url, limits}` |
+| `GET /healthz` | anyone | `ok`: the program runs |
+| `GET /readyz` | anyone | `200 ready`, or `503` while the copy is stopping or Postgres does not answer |
+| `GET /v1/meta` | anyone | `{app_id:"stream", version, quic:{host,port,alpn,enabled}, ws_path, accounts_url, limits}` |
 | `GET /v1/me` | signed in | `{uuid,id,kind}` from the token |
 | `POST /v1/rooms` | signed in | body `{name?, join?, send?}` → `201` Room |
 | `GET /v1/rooms` | signed in | `{rooms:[Room]}` owned by the caller; `?include=shared` adds rooms others own whose `only` join rule names the caller |
@@ -288,14 +334,18 @@ Room = `{id, name, owner:{uuid,id,kind}, join:Rule, send:Rule, created_at, updat
 live:{members:n, tracks:n}}` (`live` is counts in lists, full arrays in `GET /v1/rooms/{room}`).
 Room ids are UUIDv7 strings.
 
-Server config (env, also clap flags): `STREAM_HTTP_ADDR` (127.0.0.1:8780), `STREAM_QUIC_ADDR`
+Server config (env, also clap flags): `DATABASE_URL`, `STREAM_DATABASE_CONNECTIONS` (5),
+`STREAM_COPY_SECRET`, `POD_IP`, `STREAM_OWNERSHIP_SECONDS` (8), `STREAM_DRAIN_SECONDS` (600),
+`STREAM_HTTP_ADDR` (127.0.0.1:8780), `STREAM_QUIC` (on; `off` opens no UDP port and needs none
+of the QUIC settings that follow), `STREAM_QUIC_ADDR`
 (0.0.0.0:8781), `STREAM_PUBLIC_QUIC_HOST` / `STREAM_PUBLIC_QUIC_PORT` (advertised in meta;
-default `localhost` / the bound port), `STREAM_TLS_CERT`, `STREAM_TLS_KEY`, `STREAM_DEV`,
-`STREAM_DEV_CERT_OUT`, `STREAM_STATE_FILE`, `ACCOUNTS_URL`, `ACCOUNTS_ISSUER`,
-`ACCOUNTS_APP_ID` (stream), `ACCOUNTS_APP_SECRET`, `ACCOUNTS_ALLOW_HTTP` (true for localhost
-stacks), plus the limits above (including `STREAM_MAX_SESSIONS_PER_ACCOUNT` and
+default `localhost` / the bound port; the host is required outside development), `STREAM_TLS_CERT`, `STREAM_TLS_KEY`, `STREAM_DEV`,
+`STREAM_DEV_CERT_OUT`, `SILICON_ACCOUNTS_BACKEND_URL`,
+`SILICON_CONTACTS_BACKEND_URL`, `SILICON_ORGANIZATIONS_BACKEND_URL`, `SILICON_TING_BACKEND_URL`,
+`SILICON_STREAM_URL`, `ACCOUNTS_APP_ID` (stream), `ACCOUNTS_APP_SECRET`, plus the limits above (including `STREAM_MAX_SESSIONS_PER_ACCOUNT` and
 `STREAM_MAX_CONNECTIONS`), `STREAM_WORKER_THREADS` (async runtime workers; default the
-number of CPUs, at most 4), `RUST_LOG`.
+number of CPUs, at most 2), `RUST_LOG`. Logs go to stderr, as JSON unless a person reads them at a
+terminal.
 
 ---
 
@@ -305,7 +355,7 @@ Stateless: it never stores tokens; callers hand it one.
 
 ```rust
 let client = StreamClient::builder()
-    .api_url("https://api.stream.teamofsilicons.com")
+    .api_url("https://backend.stream.teamofsilicons.com")
     .access_token(token)              // SecretString-ish; never logged
     .ca_cert_pem(pem)                 // optional, for dev certs
     .build()?;
@@ -339,6 +389,7 @@ JSON containing `{"app_id":"silicon-stream"}`), `silicon-stream login status --j
 ```
 silicon-stream login [--silicon si:x (--stk-stdin|ACCOUNTS_STK)] [--slt slt_…|--slt-stdin]
 silicon-stream login status [--json]      silicon-stream logout      silicon-stream whoami
+silicon-stream config show | set NAME URL | unset NAME
 silicon-stream rooms new [--name N] [--join RULE] [--send RULE]
 silicon-stream rooms ls | show ROOM | set ROOM [--name] [--join RULE] [--send RULE] | rm ROOM
 silicon-stream send ROOM [MESSAGE…] [--track chat] [--mode reliable|lossy] [--type text/plain]
@@ -346,9 +397,11 @@ silicon-stream send ROOM [MESSAGE…] [--track chat] [--mode reliable|lossy] [--
 silicon-stream listen ROOM [--track NAME] [--json] [--raw] [--count N] [--no-receive?]
 ```
 RULE syntax: `everyone`, `owner`, `only:si:a,c:b`, `except:si:mallory`.
-Global: `--api-url`/`STREAM_API_URL` (default `https://api.stream.teamofsilicons.com`),
-`--accounts-url`/`ACCOUNTS_URL` (default `https://accounts.teamofsilicons.com`),
-`--ca-cert`/`STREAM_CA_CERT`, `--json`. `listen` keeps the session alive across token expiry
+Global: `--stream-backend-url`/`SILICON_STREAM_BACKEND_URL` (default
+`https://backend.stream.teamofsilicons.com`), `--accounts-backend-url`/`SILICON_ACCOUNTS_BACKEND_URL`
+(default `https://backend.accounts.teamofsilicons.com`), both also saved with `silicon-stream config
+set` (flag, then environment, then saved setting, then default); a sign-in is used only at the
+addresses it was made with. `--ca-cert`/`STREAM_CA_CERT`, `--json`. `listen` keeps the session alive across token expiry
 (refresh + `reauth`), and so does a streaming `send`: over QUIC with refresh + `reauth`, with
 `--via http` by taking a fresh token before a request once the current one is due. Exit
 codes: 0 ok, 1 error, 2 usage, 3 signed out.
@@ -363,10 +416,10 @@ points.
 
 **Authentication (§3)**
 - The server verifies tokens with `silicon_accounts_client::verify_access_token` (audience
-  `stream`) and then checks `iss` itself against `ACCOUNTS_ISSUER`.
+  `stream`) and then checks `iss` itself against the issuer Accounts publishes.
   `AppClient::verify_access_token_locally` does not check the issuer.
 - The CLI sends keyed refresh (`grant_type=refresh_token` with an `Idempotency-Key`) and
-  public-client revoke directly with reqwest. `silicon-accounts-client` 0.9.1 has
+  public-client revoke directly with reqwest. `silicon-accounts-client` 0.10.0 has
   `refresh_app_public_client_with_key`, but its revoke only accepts Accounts' own client ids.
   Responses still parse into the crate's types. Switch once a release has both. Verified
   against a real local Accounts stack, including concurrent refreshes and revocation on logout.
@@ -457,15 +510,16 @@ points.
 - `listen --json` also prints event lines (`joined`, `track_opened`, `member_left`, `kicked`,
   `closed`, …), each with a `type` field. Frames are `type: "frame"`.
 - `listen` exits 0 on Ctrl-C, SIGTERM, a deleted room or a closed stdout. A kick exits 1, or 3
-  when the sign-in was refused or expired. Server shutdown exits 1 with code
-  `server_shutdown`. Exit 130 is used for Ctrl-C during the device flow or a streaming send.
+  when the sign-in was refused or expired. When the server stops or the connection is lost, it
+  joins again by itself, and gives up after 5 minutes with exit 1 and the code of the loss (for
+  example `server_shutdown`). A streaming `send` does the same. Exit 130 is used for Ctrl-C during the device flow or a streaming send.
 - `--no-receive` is implemented. `login --open` opens the browser on request; it is not
   automatic.
 - Plain `http://` URLs are accepted only for this machine (localhost, 127.0.0.0/8, ::1); the
   Rust package applies the same rule to its API URL.
 
 **Runtime workers**
-- The server builds its tokio runtime itself with `min(CPUs, 4)` workers
+- The server builds its tokio runtime itself with `min(CPUs, 2)` workers
   (`STREAM_WORKER_THREADS` overrides; `TOKIO_WORKER_THREADS` is not read). Measured on a
   14-core M4 Pro, release build, loopback, load generator on the same host: 200 listeners ×
   100 fps × 64 B reliable gave the same 100% delivery and latency (p50 ~2.2 ms) with 4 workers

@@ -1,8 +1,8 @@
 //! What every command needs: the URLs, the sign-in, the Stream client, and how to print.
 //!
 //! A sign-in belongs to the Silicon Stream service and the Silicon Accounts it was made with.
-//! A command pointed at other URLs (a flag or an environment variable) doesn't use it, so
-//! tokens never travel to another service.
+//! A command pointed at other URLs (a flag, an environment variable, a saved setting or a new
+//! default) doesn't use it, so tokens never travel to another service.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -10,14 +10,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
+use silicon_stream::proto::endpoints::{ACCOUNTS_BACKEND_URL, STREAM_BACKEND_URL};
 use silicon_stream::{StreamClient, StreamClientBuilder};
 
 use crate::error::{CliError, CliResult, SIGN_IN_HINT};
 use crate::output;
 use crate::session::{Provider, Session, Store, USER_AGENT};
-
-pub const DEFAULT_API_URL: &str = silicon_stream::proto::DEFAULT_API_URL;
-pub const DEFAULT_ACCOUNTS_URL: &str = silicon_stream::proto::DEFAULT_ACCOUNTS_URL;
+use crate::settings::Settings;
 
 pub struct Options {
     pub json: bool,
@@ -32,7 +31,7 @@ pub struct Ctx {
     pub quiet: bool,
     pub api_url: String,
     pub accounts_url: String,
-    /// Where each URL came from (`flag or environment`, `sign-in`, `default`).
+    /// Where each URL came from (`flag or environment`, `saved setting`, `default`).
     pub api_url_source: &'static str,
     pub accounts_url_source: &'static str,
     pub ca_cert: Option<PathBuf>,
@@ -48,6 +47,38 @@ pub struct Ctx {
 pub fn clean(url: Option<String>) -> Option<String> {
     url.map(|u| u.trim().trim_end_matches('/').to_owned())
         .filter(|u| !u.is_empty())
+}
+
+/// The services a command talks to, and where each address came from.
+pub struct Addresses {
+    pub stream: String,
+    pub stream_source: &'static str,
+    pub accounts: String,
+    pub accounts_source: &'static str,
+}
+
+impl Addresses {
+    /// A flag or environment variable wins, then the saved setting, then the default.
+    pub fn pick(stream: Option<String>, accounts: Option<String>, saved: &Settings) -> Self {
+        let pick = |given: Option<String>, saved: &Option<String>, default: &str| {
+            if let Some(url) = clean(given) {
+                (url, "flag or environment")
+            } else if let Some(url) = clean(saved.clone()) {
+                (url, "saved setting")
+            } else {
+                (default.to_owned(), "default")
+            }
+        };
+        let (stream, stream_source) = pick(stream, &saved.stream_backend_url, STREAM_BACKEND_URL);
+        let (accounts, accounts_source) =
+            pick(accounts, &saved.accounts_backend_url, ACCOUNTS_BACKEND_URL);
+        Self {
+            stream,
+            stream_source,
+            accounts,
+            accounts_source,
+        }
+    }
 }
 
 /// True when a stored sign-in was made with these URLs.
@@ -107,24 +138,12 @@ impl Ctx {
             Ok(s) => (s, None),
             Err(e) => (None, Some(e)),
         };
-        // A flag or environment variable wins, then the URLs the sign-in was made with, then
-        // production.
-        let from_session =
-            |f: fn(&Session) -> &str| clean(session.as_ref().map(|s| f(s).to_owned()));
-        let (api_url, api_url_source) = match (clean(options.api_url), from_session(|s| &s.api_url))
-        {
-            (Some(u), _) => (u, "flag or environment"),
-            (None, Some(u)) => (u, "sign-in"),
-            (None, None) => (DEFAULT_API_URL.to_owned(), "default"),
-        };
-        let (accounts_url, accounts_url_source) = match (
-            clean(options.accounts_url),
-            from_session(|s| &s.accounts_url),
-        ) {
-            (Some(u), _) => (u, "flag or environment"),
-            (None, Some(u)) => (u, "sign-in"),
-            (None, None) => (DEFAULT_ACCOUNTS_URL.to_owned(), "default"),
-        };
+        let Addresses {
+            stream: api_url,
+            stream_source: api_url_source,
+            accounts: accounts_url,
+            accounts_source: accounts_url_source,
+        } = Addresses::pick(options.api_url, options.accounts_url, &store.settings()?);
         let (usable, elsewhere) = match session {
             Some(s) if session_matches(&s, &api_url, &accounts_url) => (Some(s), None),
             Some(s) => (None, Some(s)),
@@ -209,7 +228,7 @@ impl Ctx {
                     "You are signed in to Silicon Stream as {} at {} (Silicon Accounts {}), but this command uses {} (Silicon Accounts {}); a sign-in is never sent to another service.",
                     s.account.id, s.api_url, s.accounts_url, self.api_url, self.accounts_url
                 ),
-                "Sign in here too with silicon-stream login --force (that replaces the other sign-in in this SILICON_HOME), use another SILICON_HOME, or drop --api-url / --accounts-url (and STREAM_API_URL / ACCOUNTS_URL).",
+                "Sign in here with silicon-stream login --force (that replaces the other sign-in in this SILICON_HOME), or use another SILICON_HOME. silicon-stream config show says where these addresses come from.",
             );
         }
         crate::session::signed_out_error()
@@ -241,7 +260,7 @@ impl Ctx {
             && !session_matches(&session, &self.api_url, &meta.accounts_url)
         {
             e.hint = Some(format!(
-                "This Silicon Stream ({}) takes sign-ins from Silicon Accounts {}, but you signed in at {}. If you trust that Silicon Accounts, sign in there: silicon-stream login --force --accounts-url {}",
+                "This Silicon Stream ({}) takes sign-ins from Silicon Accounts {}, but you signed in at {}. If you trust that Silicon Accounts, sign in there: silicon-stream config set accounts-backend-url {} && silicon-stream login --force",
                 self.api_url, meta.accounts_url, session.accounts_url, meta.accounts_url
             ));
         } else {
@@ -296,7 +315,7 @@ mod tests {
     #[test]
     fn only_plain_checked_urls_are_suggested() {
         for ok in [
-            "https://accounts.teamofsilicons.com",
+            "https://backend.accounts.teamofsilicons.com",
             "http://localhost:8689",
             "http://[::1]:8689/",
         ] {
@@ -324,25 +343,31 @@ mod tests {
             expires_at: 0,
             refresh_expires_at: None,
             account: SessionAccount::default(),
-            accounts_url: "https://accounts.teamofsilicons.com".into(),
-            api_url: "https://api.stream.teamofsilicons.com".into(),
+            accounts_url: ACCOUNTS_BACKEND_URL.into(),
+            api_url: STREAM_BACKEND_URL.into(),
             method: "slt".into(),
             signed_in_at: 0,
         };
         assert!(session_matches(
             &s,
-            "https://api.stream.teamofsilicons.com/",
-            "https://accounts.teamofsilicons.com"
+            "https://backend.stream.teamofsilicons.com/",
+            ACCOUNTS_BACKEND_URL
         ));
         assert!(!session_matches(
             &s,
             "http://127.0.0.1:8780",
-            "https://accounts.teamofsilicons.com"
+            ACCOUNTS_BACKEND_URL
         ));
         assert!(!session_matches(
             &s,
-            "https://api.stream.teamofsilicons.com",
+            STREAM_BACKEND_URL,
             "http://127.0.0.1:9989"
+        ));
+        // Not even at the page address of the same app.
+        assert!(!session_matches(
+            &s,
+            STREAM_BACKEND_URL,
+            "https://accounts.teamofsilicons.com"
         ));
         assert_eq!(
             clean(Some(" http://127.0.0.1:8780/ ".into())).as_deref(),
@@ -352,9 +377,31 @@ mod tests {
     }
 
     #[test]
+    fn a_flag_wins_then_the_saved_setting_then_the_default() {
+        let saved = Settings {
+            accounts_backend_url: Some("https://saved.example/".into()),
+            ..Settings::default()
+        };
+        let a = Addresses::pick(Some(" ".into()), None, &saved);
+        assert_eq!(
+            (a.stream.as_str(), a.stream_source),
+            (STREAM_BACKEND_URL, "default")
+        );
+        assert_eq!(
+            (a.accounts.as_str(), a.accounts_source),
+            ("https://saved.example", "saved setting")
+        );
+        let a = Addresses::pick(None, Some("https://flag.example".into()), &saved);
+        assert_eq!(
+            (a.accounts.as_str(), a.accounts_source),
+            ("https://flag.example", "flag or environment")
+        );
+    }
+
+    #[test]
     fn plain_http_only_for_this_machine() {
         for ok in [
-            "https://api.stream.teamofsilicons.com",
+            STREAM_BACKEND_URL,
             "https://example.com/prefix",
             "http://127.0.0.1:8780",
             "http://localhost:8780",

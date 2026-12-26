@@ -41,6 +41,20 @@ tokio = { workspace = true, features = ["full"] }
 # For tests/e2e.rs: mint EdDSA access tokens a real stream-server accepts.
 ed25519-dalek.workspace = true
 jsonwebtoken.workspace = true
+# For tests/rejoin.rs: a small stand-in for the server that ends sessions the way a restart does.
+quinn.workspace = true
+rcgen.workspace = true
+# For deploy/pods/two_copies.rs: viewers and senders on a WebSocket.
+futures.workspace = true
+tokio-tungstenite.workspace = true
+
+# The two copies test. It needs two running servers, so `cargo test` leaves it out:
+# deploy/pods/two-copies.sh builds and runs it.
+[[test]]
+name = "two-copies"
+path = "../../deploy/pods/two_copies.rs"
+harness = false
+test = false
 
 [lints]
 workspace = true

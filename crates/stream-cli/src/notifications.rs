@@ -62,7 +62,7 @@ pub async fn listen(ctx: &Ctx) -> CliResult<()> {
         return Err(CliError::new(
             "notifications_unavailable",
             "This Stream server has not enabled Ting.",
-            "Ask its operator to configure STREAM_TING_API_URL.",
+            "Ask its operator to configure SILICON_TING_BACKEND_URL.",
         ));
     }
     // Use the profile's saved origin: a valid Ting login may use the web/API alias.

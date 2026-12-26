@@ -2,21 +2,28 @@
 //! (`docs/DESIGN.md` §5). Flags win over the environment.
 
 use std::fmt;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
+use anyhow::Context;
 use clap::builder::BoolishValueParser;
 use clap::{ArgAction, Parser};
-use silicon_stream_proto::{
-    APP_ID, DEFAULT_ACCOUNTS_URL, DEFAULT_LOSSY_QUEUE_BYTES, DEFAULT_LOSSY_QUEUE_FRAMES,
-    DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_MEMBERS,
-    DEFAULT_MAX_ROOMS_PER_OWNER, DEFAULT_MAX_SESSIONS_PER_ACCOUNT, DEFAULT_MAX_TRACKS_PER_SESSION,
-    DEFAULT_PUBLIC_QUIC_HOST, DEFAULT_RELIABLE_QUEUE_BYTES, HELLO_TIMEOUT, HTTP_TRACK_IDLE,
-    IDLE_TIMEOUT, JWKS_REFETCH_MIN_INTERVAL, KEEP_ALIVE_INTERVAL, MAX_FRAME_BYTES_CEILING,
-    ServerLimits, TOKEN_GRACE,
+use silicon_stream_proto::endpoints::{
+    ACCOUNTS_BACKEND_URL, CONTACTS_BACKEND_URL, ORGANIZATIONS_BACKEND_URL, STREAM_URL,
 };
+use silicon_stream_proto::{
+    APP_ID, DEFAULT_LOSSY_QUEUE_BYTES, DEFAULT_LOSSY_QUEUE_FRAMES, DEFAULT_MAX_CONNECTIONS,
+    DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_MEMBERS, DEFAULT_MAX_ROOMS_PER_OWNER,
+    DEFAULT_MAX_SESSIONS_PER_ACCOUNT, DEFAULT_MAX_TRACKS_PER_SESSION, DEFAULT_PUBLIC_QUIC_HOST,
+    DEFAULT_RELIABLE_QUEUE_BYTES, HELLO_TIMEOUT, HTTP_TRACK_IDLE, IDLE_TIMEOUT,
+    JWKS_REFETCH_MIN_INTERVAL, KEEP_ALIVE_INTERVAL, MAX_FRAME_BYTES_CEILING, ServerLimits,
+    TOKEN_GRACE,
+};
+
+use crate::db::DatabaseUrl;
+use crate::proof::CopySecret;
 
 /// How long a QUIC listener may withhold the stream credit the server needs to open a
 /// reliable track's stream before it is kicked `too_slow`.
@@ -29,6 +36,30 @@ pub const HTTP_BODY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Most plain HTTP connections open at once (WebSocket sessions count toward
 /// `STREAM_MAX_CONNECTIONS` instead, once upgraded).
 pub const MAX_HTTP_CONNECTIONS: u32 = 10_000;
+
+/// Most connections one copy opens to Postgres.
+pub const DEFAULT_DATABASE_CONNECTIONS: u32 = 5;
+/// How long a copy owns its rooms after a renewal.
+pub const DEFAULT_OWNERSHIP: Duration = Duration::from_secs(8);
+/// How long a stopping copy waits for rooms with an open track.
+pub const DEFAULT_DRAIN: Duration = Duration::from_secs(600);
+/// How long rooms stand still without Postgres before they are closed.
+pub const DATABASE_LOST_AFTER: Duration = Duration::from_secs(180);
+/// How long a copy keeps a room that nobody is in.
+pub const EMPTY_ROOM_KEPT: Duration = Duration::from_secs(60);
+
+fn seconds(text: &str) -> Result<Duration, String> {
+    let seconds = text.trim().parse::<f64>().map_err(|e| e.to_string())?;
+    Duration::try_from_secs_f64(seconds).map_err(|e| e.to_string())
+}
+
+fn on_or_off(text: &str) -> Result<bool, String> {
+    match text.trim() {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err("it must be on or off".to_owned()),
+    }
+}
 
 /// The Silicon Accounts app secret. `Debug` never shows it.
 #[derive(Clone, PartialEq, Eq)]
@@ -73,6 +104,11 @@ pub struct Config {
     #[arg(long, env = "STREAM_HTTP_ADDR", default_value = silicon_stream_proto::DEFAULT_HTTP_ADDR)]
     pub http_addr: SocketAddr,
 
+    /// QUIC, on or off. Off: no UDP port is open, people use the WebSocket, and the settings for
+    /// QUIC (address, public host and port, certificate and key) are not needed.
+    #[arg(long, env = "STREAM_QUIC", default_value = "on", action = ArgAction::Set, value_parser = on_or_off)]
+    pub quic: bool,
+
     /// QUIC (UDP) listen address.
     #[arg(long, env = "STREAM_QUIC_ADDR", default_value = silicon_stream_proto::DEFAULT_QUIC_ADDR)]
     pub quic_addr: SocketAddr,
@@ -105,17 +141,47 @@ pub struct Config {
     )]
     pub dev_cert_out: PathBuf,
 
-    /// Room configuration snapshot file (rooms survive restarts). Unset: rooms live in memory.
-    #[arg(long, env = "STREAM_STATE_FILE")]
-    pub state_file: Option<PathBuf>,
+    /// Postgres, where rooms are kept: postgres://user:password@host/database. Only
+    /// development mode runs without it, with rooms in memory.
+    #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+    pub database_url: Option<DatabaseUrl>,
 
-    /// Silicon Accounts URL.
-    #[arg(long, env = "ACCOUNTS_URL", default_value = DEFAULT_ACCOUNTS_URL)]
-    pub accounts_url: String,
+    /// Most connections to Postgres.
+    #[arg(long, env = "STREAM_DATABASE_CONNECTIONS", default_value_t = DEFAULT_DATABASE_CONNECTIONS)]
+    pub database_connections: u32,
 
-    /// Expected token issuer (default: the Accounts URL).
-    #[arg(long, env = "ACCOUNTS_ISSUER")]
-    pub accounts_issuer: Option<String>,
+    /// The secret with which copies of the server prove to each other that they are copies: at
+    /// least 32 random characters, the same for all of them. Two values with a comma between
+    /// them while it is being changed: the first one signs, both are accepted.
+    #[arg(long, env = "STREAM_COPY_SECRET", hide_env_values = true)]
+    pub copy_secret: Option<CopySecret>,
+
+    /// This copy's own address inside the cluster, where the other copies reach it.
+    #[arg(long, env = "POD_IP")]
+    pub pod_ip: Option<IpAddr>,
+
+    /// How long a copy owns its rooms after it last heard from Postgres, in seconds. It renews
+    /// that four times as often. If it dies, its rooms start on another copy after this time.
+    #[arg(long, env = "STREAM_OWNERSHIP_SECONDS", default_value = "8", value_parser = seconds)]
+    pub ownership: Duration,
+
+    /// How long a stopping copy waits for rooms with an open track, in seconds. Without another
+    /// copy that could take its rooms it does not wait at all.
+    #[arg(long, env = "STREAM_DRAIN_SECONDS", default_value = "600", value_parser = seconds)]
+    pub drain: Duration,
+
+    /// How long rooms stand still without Postgres before everybody has to connect again.
+    #[arg(skip = DATABASE_LOST_AFTER)]
+    pub database_lost_after: Duration,
+
+    /// How long a copy keeps a room that nobody is in.
+    #[arg(skip = EMPTY_ROOM_KEPT)]
+    pub empty_room_kept: Duration,
+
+    /// Silicon Accounts' service (HTTPS, or HTTP on this machine). The issuer tokens must carry
+    /// and the keys that sign them are read from its /.well-known/openid-configuration.
+    #[arg(long, env = "SILICON_ACCOUNTS_BACKEND_URL", default_value = ACCOUNTS_BACKEND_URL)]
+    pub accounts_backend_url: String,
 
     /// The Silicon Accounts app id (the token audience).
     #[arg(long, env = "ACCOUNTS_APP_ID", default_value = APP_ID)]
@@ -125,41 +191,25 @@ pub struct Config {
     #[arg(long, env = "ACCOUNTS_APP_SECRET", hide_env_values = true)]
     pub accounts_app_secret: Option<AppSecret>,
 
-    /// Allow plain http:// Accounts URLs on hosts other than this machine.
-    #[arg(long, env = "ACCOUNTS_ALLOW_HTTP", action = ArgAction::SetTrue, value_parser = BoolishValueParser::new())]
-    pub accounts_allow_http: bool,
+    /// Enable invitations through this Silicon Ting service (HTTPS, or HTTP on this machine).
+    #[arg(long, env = "SILICON_TING_BACKEND_URL")]
+    pub ting_backend_url: Option<String>,
 
-    /// Enable invitations through this Ting API origin (HTTPS, or loopback HTTP).
-    #[arg(long, env = "STREAM_TING_API_URL")]
-    pub ting_api_url: Option<String>,
+    /// Silicon Organizations' service: work membership and teams.
+    #[arg(long, env = "SILICON_ORGANIZATIONS_BACKEND_URL", default_value = ORGANIZATIONS_BACKEND_URL)]
+    pub organizations_backend_url: String,
 
-    /// Silicon Organizations shared app-session API origin.
-    #[arg(
-        long,
-        env = "STREAM_ORGANIZATIONS_API_URL",
-        default_value = "https://organizations.teamofsilicons.com"
-    )]
-    pub organizations_api_url: String,
-
-    /// Origin of the delegated Silicon Contacts API.
-    #[arg(
-        long,
-        env = "STREAM_CONTACTS_API_URL",
-        default_value = "https://contacts.teamofsilicons.com"
-    )]
-    pub contacts_api_url: String,
+    /// Silicon Contacts' service: the signed-in account's address book.
+    #[arg(long, env = "SILICON_CONTACTS_BACKEND_URL", default_value = CONTACTS_BACKEND_URL)]
+    pub contacts_backend_url: String,
 
     /// How often an open connection checks its current Accounts authorization.
     #[arg(skip = Duration::from_secs(60))]
     pub authority_interval: Duration,
 
-    /// Public Stream website origin used in invitation links.
-    #[arg(
-        long,
-        env = "STREAM_PUBLIC_WEB_URL",
-        default_value = "https://stream.teamofsilicons.com"
-    )]
-    pub public_web_url: String,
+    /// Silicon Stream's website, where invitation links lead.
+    #[arg(long, env = "SILICON_STREAM_URL", default_value = STREAM_URL)]
+    pub stream_url: String,
 
     /// Largest frame payload, in bytes.
     #[arg(long, env = "STREAM_MAX_FRAME_BYTES", default_value_t = DEFAULT_MAX_FRAME_BYTES)]
@@ -242,16 +292,14 @@ pub struct Config {
     #[arg(skip = MAX_HTTP_CONNECTIONS)]
     pub max_http_connections: u32,
 
-    /// Worker threads for the async runtime [default: the number of CPUs, at most 4].
-    /// More workers rarely help a relay: measured on a 14-core host, 4 workers delivered the
-    /// same frames as 14 with 4-7x less CPU and lower latency (docs/DESIGN.md §8). Raise it
-    /// only for hosts that push hundreds of MB/s.
+    /// Worker threads for the async runtime. By itself: one for every CPU, at most 2.
+    /// More workers rarely help a relay (docs/DESIGN.md §8), and there are several copies.
     #[arg(long, env = "STREAM_WORKER_THREADS")]
     pub worker_threads: Option<usize>,
 }
 
-/// The default worker count: the number of CPUs, at most 4.
-pub const DEFAULT_MAX_WORKER_THREADS: usize = 4;
+/// The default worker count: the number of CPUs, at most 2.
+pub const DEFAULT_MAX_WORKER_THREADS: usize = 2;
 
 impl Config {
     /// The worker threads the runtime should use: `STREAM_WORKER_THREADS` when set, else the
@@ -269,6 +317,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             http_addr: SocketAddr::from(([127, 0, 0, 1], silicon_stream_proto::DEFAULT_HTTP_PORT)),
+            quic: true,
             quic_addr: SocketAddr::from(([0, 0, 0, 0], silicon_stream_proto::DEFAULT_QUIC_PORT)),
             public_quic_host: DEFAULT_PUBLIC_QUIC_HOST.to_owned(),
             public_quic_port: None,
@@ -276,17 +325,22 @@ impl Default for Config {
             tls_key: None,
             dev: false,
             dev_cert_out: PathBuf::from("./stream-dev-cert.pem"),
-            state_file: None,
-            accounts_url: DEFAULT_ACCOUNTS_URL.to_owned(),
-            accounts_issuer: None,
+            database_url: None,
+            database_connections: DEFAULT_DATABASE_CONNECTIONS,
+            copy_secret: None,
+            pod_ip: None,
+            ownership: DEFAULT_OWNERSHIP,
+            drain: DEFAULT_DRAIN,
+            database_lost_after: DATABASE_LOST_AFTER,
+            empty_room_kept: EMPTY_ROOM_KEPT,
+            accounts_backend_url: ACCOUNTS_BACKEND_URL.to_owned(),
             accounts_app_id: APP_ID.to_owned(),
             accounts_app_secret: None,
-            accounts_allow_http: false,
-            ting_api_url: None,
-            organizations_api_url: "https://organizations.teamofsilicons.com".into(),
-            contacts_api_url: "https://contacts.teamofsilicons.com".into(),
+            ting_backend_url: None,
+            organizations_backend_url: ORGANIZATIONS_BACKEND_URL.to_owned(),
+            contacts_backend_url: CONTACTS_BACKEND_URL.to_owned(),
             authority_interval: Duration::from_secs(60),
-            public_web_url: "https://stream.teamofsilicons.com".to_owned(),
+            stream_url: STREAM_URL.to_owned(),
             max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
             max_members: DEFAULT_MAX_MEMBERS,
             max_rooms_per_owner: DEFAULT_MAX_ROOMS_PER_OWNER,
@@ -311,22 +365,91 @@ impl Default for Config {
     }
 }
 
+/// Tokens, app secrets and proofs travel to these addresses: HTTPS, or HTTP on this machine.
+pub(crate) fn check_private(url: &url::Url) -> anyhow::Result<()> {
+    let local = match url.host() {
+        Some(url::Host::Domain(host)) => host == "localhost",
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    anyhow::ensure!(
+        url.scheme() == "https" || (url.scheme() == "http" && local),
+        "it must use https:// (http:// only for this machine)"
+    );
+    Ok(())
+}
+
+/// An address that is only `https://host[:port]`.
+pub(crate) fn check_origin(raw: &str) -> anyhow::Result<()> {
+    let url = url::Url::parse(raw)?;
+    check_private(&url)?;
+    anyhow::ensure!(
+        url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.path() == "/",
+        "it must be an origin without credentials, path, query or fragment"
+    );
+    Ok(())
+}
+
 impl Config {
     /// Checks the values that clap cannot: TLS source, limits.
     pub fn validate(&self) -> anyhow::Result<()> {
-        crate::ting::check_origin(&self.public_web_url)?;
-        crate::ting::check_origin(&self.contacts_api_url)?;
-        crate::ting::check_origin(&self.organizations_api_url)?;
-        if let Some(url) = &self.ting_api_url {
-            crate::ting::check_origin(url)?;
+        for (name, url) in [
+            ("SILICON_STREAM_URL", Some(&self.stream_url)),
+            (
+                "SILICON_CONTACTS_BACKEND_URL",
+                Some(&self.contacts_backend_url),
+            ),
+            (
+                "SILICON_ORGANIZATIONS_BACKEND_URL",
+                Some(&self.organizations_backend_url),
+            ),
+            ("SILICON_TING_BACKEND_URL", self.ting_backend_url.as_ref()),
+        ] {
+            if let Some(url) = url {
+                check_origin(url).with_context(|| format!("{name} is {url:?}"))?;
+            }
+        }
+        if self.ting_backend_url.is_some() {
             anyhow::ensure!(
                 self.accounts_app_secret.is_some(),
                 "Ting requires ACCOUNTS_APP_SECRET"
             );
         }
-        if self.tls_cert.is_none() && !self.dev {
+        if !self.dev {
+            anyhow::ensure!(
+                self.database_url.is_some(),
+                "set DATABASE_URL: rooms are kept in Postgres (only STREAM_DEV=1 runs without it, with rooms in memory)"
+            );
+            anyhow::ensure!(
+                !self.quic
+                    || !matches!(self.public_quic_host.trim(), "" | DEFAULT_PUBLIC_QUIC_HOST),
+                "set STREAM_PUBLIC_QUIC_HOST: the name clients use for QUIC (or STREAM_QUIC=off)"
+            );
+        }
+        if let Some(database) = &self.database_url {
+            database.options()?;
+            self.copy_secret
+                .as_ref()
+                .context("set STREAM_COPY_SECRET: with it the copies of the server prove to each other that they are copies")?
+                .check()?;
+            anyhow::ensure!(
+                self.database_connections >= 2,
+                "STREAM_DATABASE_CONNECTIONS must be at least 2"
+            );
+            anyhow::ensure!(
+                (Duration::from_secs(2)..=Duration::from_secs(60)).contains(&self.ownership),
+                "STREAM_OWNERSHIP_SECONDS must be between 2 and 60"
+            );
+        }
+        if self.quic && self.tls_cert.is_none() && !self.dev {
             anyhow::bail!(
-                "no TLS certificate: set STREAM_TLS_CERT and STREAM_TLS_KEY (PEM files), or STREAM_DEV=1 for a self-signed development certificate"
+                "no TLS certificate: set STREAM_TLS_CERT and STREAM_TLS_KEY (PEM files), STREAM_QUIC=off, or STREAM_DEV=1 for a self-signed development certificate"
             );
         }
         if self.tls_cert.is_some() != self.tls_key.is_some() {
@@ -372,14 +495,9 @@ impl Config {
         Ok(())
     }
 
-    /// The issuer tokens must carry, without a trailing slash.
-    pub fn issuer(&self) -> String {
-        self.accounts_issuer
-            .as_deref()
-            .unwrap_or(&self.accounts_url)
-            .trim()
-            .trim_end_matches('/')
-            .to_owned()
+    /// Silicon Accounts' service address, without a trailing slash.
+    pub fn accounts(&self) -> &str {
+        self.accounts_backend_url.trim().trim_end_matches('/')
     }
 
     /// The limits advertised in `GET /v1/meta`.
@@ -398,7 +516,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn worker_threads_default_to_the_cpus_at_most_four() {
+    fn worker_threads_default_to_the_cpus_at_most_two() {
         let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
         let c = Config::default();
         assert_eq!(c.runtime_workers(), cpus.min(DEFAULT_MAX_WORKER_THREADS));
@@ -410,6 +528,33 @@ mod tests {
             ..Config::default()
         };
         assert!(c.validate().is_err(), "0 workers is refused");
+    }
+
+    #[test]
+    fn without_quic_its_settings_are_not_needed() {
+        let on = Config {
+            database_url: Some(DatabaseUrl::new("postgres://stream@localhost/stream")),
+            copy_secret: Some(
+                "a-made-up-secret-for-tests-that-is-long-enough"
+                    .parse()
+                    .unwrap(),
+            ),
+            ..Config::default()
+        };
+        assert!(on.quic && on.validate().is_err());
+        let off = Config { quic: false, ..on };
+        off.validate().unwrap();
+        for (text, quic) in [("on", true), ("off", false)] {
+            let c = Config::try_parse_from(["stream-server", "--quic", text]).unwrap();
+            assert_eq!(c.quic, quic);
+        }
+        assert!(Config::try_parse_from(["stream-server"]).unwrap().quic);
+        for text in ["", "no", "OFF "] {
+            assert!(
+                Config::try_parse_from(["stream-server", "--quic", text]).is_err(),
+                "{text:?}"
+            );
+        }
     }
 
     #[test]
@@ -457,7 +602,98 @@ mod tests {
             (caps.max_sessions_per_account, caps.max_connections),
             (3, 7)
         );
-        assert_eq!(d.issuer(), DEFAULT_ACCOUNTS_URL);
+    }
+
+    #[test]
+    fn services_are_called_at_their_backend_addresses() {
+        let d = Config::try_parse_from(["stream-server"]).unwrap();
+        for (url, app) in [
+            (&d.accounts_backend_url, "accounts"),
+            (&d.contacts_backend_url, "contacts"),
+            (&d.organizations_backend_url, "organizations"),
+        ] {
+            assert_eq!(url, &format!("https://backend.{app}.teamofsilicons.com"));
+        }
+        assert_eq!(d.stream_url, "https://stream.teamofsilicons.com");
+        assert_eq!(d.ting_backend_url, None);
+        // Every one of them can be named on the command line.
+        let own = Config::try_parse_from([
+            "stream-server",
+            "--accounts-backend-url",
+            "https://accounts-api.example/",
+            "--contacts-backend-url",
+            "https://contacts.example",
+            "--organizations-backend-url",
+            "https://organizations.example",
+            "--ting-backend-url",
+            "https://ting.example",
+            "--stream-url",
+            "https://stream.example",
+        ])
+        .unwrap();
+        assert_eq!(own.accounts(), "https://accounts-api.example");
+        assert_eq!(own.contacts_backend_url, "https://contacts.example");
+        assert_eq!(
+            own.organizations_backend_url,
+            "https://organizations.example"
+        );
+        assert_eq!(
+            own.ting_backend_url.as_deref(),
+            Some("https://ting.example")
+        );
+        assert_eq!(own.stream_url, "https://stream.example");
+        // Proofs and tokens travel there: never over plain http to another machine.
+        for bad in [
+            "http://contacts.example",
+            "https://contacts.example/v1",
+            "https://u:p@contacts.example",
+        ] {
+            let c = Config {
+                dev: true,
+                contacts_backend_url: bad.into(),
+                ..Config::default()
+            };
+            let e = format!("{:#}", c.validate().unwrap_err());
+            assert!(e.contains("SILICON_CONTACTS_BACKEND_URL"), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_real_service_needs_its_database_secret_and_quic_name() {
+        let dir = PathBuf::from("/tls");
+        let good = Config {
+            database_url: Some(DatabaseUrl::new("postgres://db.example/stream")),
+            copy_secret: Some("made-up-secret-for-this-test-0001".parse().unwrap()),
+            public_quic_host: "quic.stream.example".into(),
+            tls_cert: Some(dir.join("cert.pem")),
+            tls_key: Some(dir.join("key.pem")),
+            ..Config::default()
+        };
+        good.validate().unwrap();
+        let missing = |name: &str, c: Config| {
+            let e = format!("{:#}", c.validate().unwrap_err());
+            assert!(e.contains(name), "{name}: {e}");
+        };
+        let mut c = good.clone();
+        c.database_url = None;
+        missing("DATABASE_URL", c);
+        let mut c = good.clone();
+        c.copy_secret = None;
+        missing("STREAM_COPY_SECRET", c.clone());
+        c.copy_secret = Some("short".parse().unwrap());
+        missing("STREAM_COPY_SECRET", c);
+        let mut c = good.clone();
+        c.public_quic_host = DEFAULT_PUBLIC_QUIC_HOST.into();
+        missing("STREAM_PUBLIC_QUIC_HOST", c);
+        let mut c = good.clone();
+        c.ownership = Duration::from_millis(100);
+        missing("STREAM_OWNERSHIP_SECONDS", c);
+        // The defaults of the command line are those of the code.
+        let c = Config::try_parse_from(["stream-server", "--drain", "1.5"]).unwrap();
+        assert_eq!(c.drain, Duration::from_millis(1500));
+        assert_eq!(c.ownership, DEFAULT_OWNERSHIP);
+        let c = Config::try_parse_from(["stream-server"]).unwrap();
+        assert_eq!(c.drain, DEFAULT_DRAIN);
     }
 
     #[test]
@@ -476,7 +712,5 @@ mod tests {
         assert!(c.validate().is_err());
         c.max_sessions_per_account = 1;
         c.validate().unwrap();
-        c.accounts_issuer = Some("https://a.example/".into());
-        assert_eq!(c.issuer(), "https://a.example");
     }
 }

@@ -75,8 +75,11 @@ fn accounts_json_names_the_app_offline() {
         .clone();
     let v = json_of(&out);
     assert_eq!(v["app_id"], "silicon-stream");
-    assert_eq!(v["api_url"], "https://api.stream.teamofsilicons.com");
-    assert_eq!(v["accounts_url"], "https://accounts.teamofsilicons.com");
+    assert_eq!(v["api_url"], "https://backend.stream.teamofsilicons.com");
+    assert_eq!(
+        v["accounts_url"],
+        "https://backend.accounts.teamofsilicons.com"
+    );
 }
 
 #[test]
@@ -317,11 +320,8 @@ fn silicon_signs_in_with_a_short_lived_token_and_the_file_is_private() {
         (true.into(), false.into())
     );
     assert!(v["warning"].as_str().is_some());
-    // accounts --json shows who is signed in (the URLs come from the sign-in now).
-    let mut cmd = cli(home.path(), &api, &accounts.url);
-    let out = cmd
-        .env_remove("STREAM_API_URL")
-        .env_remove("ACCOUNTS_URL")
+    // accounts --json shows who is signed in.
+    let out = cli(home.path(), &api, &accounts.url)
         .args(["accounts", "--json"])
         .assert()
         .success()
@@ -550,8 +550,8 @@ fn concurrent_commands_refresh_once() {
             std::process::Command::new(assert_cmd::cargo::cargo_bin("silicon-stream"))
                 .env_clear()
                 .env("SILICON_HOME", home.path())
-                .env("STREAM_API_URL", &api)
-                .env("ACCOUNTS_URL", &accounts.url)
+                .env("SILICON_STREAM_BACKEND_URL", &api)
+                .env("SILICON_ACCOUNTS_BACKEND_URL", &accounts.url)
                 .args(["login", "status", "--json"])
                 .stdout(std::process::Stdio::piped())
                 .spawn()
@@ -685,8 +685,8 @@ fn exit_code_with_closed(stream: &str, home: &std::path::Path, args: &[&str]) ->
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_silicon-stream"));
     cmd.env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("STREAM_API_URL", closed_api())
-        .env("ACCOUNTS_URL", "http://127.0.0.1:9")
+        .env("SILICON_STREAM_BACKEND_URL", closed_api())
+        .env("SILICON_ACCOUNTS_BACKEND_URL", "http://127.0.0.1:9")
         .env("SILICON_HOME", home)
         .args(args)
         .stdin(Stdio::null());
@@ -737,4 +737,130 @@ fn a_closed_stdout_or_stderr_changes_nothing() {
         exit_code_with_closed("stdout", home, &["--json", "login", "status"]),
         0
     );
+}
+
+/// The CLI with no address in its environment.
+fn bare(home: &std::path::Path) -> assert_cmd::Command {
+    let mut cmd = cli(home, "", "");
+    cmd.env_remove("SILICON_STREAM_BACKEND_URL")
+        .env_remove("SILICON_ACCOUNTS_BACKEND_URL");
+    cmd
+}
+
+fn success_json(cmd: &mut assert_cmd::Command, args: &[&str]) -> serde_json::Value {
+    json_of(&cmd.args(args).assert().success().get_output().stdout)
+}
+
+#[test]
+fn saved_addresses_come_after_flags_and_the_environment() {
+    let accounts = FakeAccounts::start();
+    let home = tempfile::tempdir().unwrap();
+    let api = closed_api();
+    for (name, url) in [
+        ("stream-backend-url", &api),
+        ("accounts-backend-url", &accounts.url),
+    ] {
+        bare(home.path())
+            .args(["config", "set", name, &format!("{url}/")])
+            .assert()
+            .success();
+    }
+    // Later commands use them, also to sign in.
+    bare(home.path())
+        .args(["login", "--slt-stdin"])
+        .write_stdin(accounts.slt(&ALICE))
+        .assert()
+        .success();
+    let v = success_json(&mut bare(home.path()), &["accounts", "--json"]);
+    assert_eq!(v["signed_in"]["id"], "si:alice");
+    assert_eq!(
+        (&v["api_url"], &v["accounts_url"]),
+        (&api.clone().into(), &accounts.url.clone().into())
+    );
+    // The environment wins over the saved setting, and a flag over both.
+    let show = |cmd: &mut assert_cmd::Command, args: &[&str]| {
+        success_json(cmd, args)["accounts-backend-url"].clone()
+    };
+    let v = show(&mut bare(home.path()), &["config", "show", "--json"]);
+    assert_eq!(
+        (v["value"].as_str(), v["source"].as_str()),
+        (Some(accounts.url.as_str()), Some("saved setting"))
+    );
+    let mut from_env = cli(home.path(), "", "https://env.example");
+    let v = show(&mut from_env, &["config", "show", "--json"]);
+    assert_eq!(v["value"], "https://env.example");
+    let mut from_flag = cli(home.path(), "", "https://env.example");
+    let v = show(
+        &mut from_flag,
+        &[
+            "config",
+            "show",
+            "--json",
+            "--accounts-backend-url",
+            "https://flag.example",
+        ],
+    );
+    assert_eq!(v["value"], "https://flag.example");
+    // Forgotten: the default again, and the sign-in made elsewhere is not used there.
+    bare(home.path())
+        .args(["config", "unset", "accounts-backend-url"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("login --force"));
+    let v = show(&mut bare(home.path()), &["config", "show", "--json"]);
+    assert_eq!(
+        (v["value"].as_str(), v["source"].as_str()),
+        (
+            Some("https://backend.accounts.teamofsilicons.com"),
+            Some("default")
+        )
+    );
+    // Only https, or this machine; and a broken file is an error, never the default.
+    bare(home.path())
+        .args([
+            "config",
+            "set",
+            "accounts-backend-url",
+            "http://accounts.example",
+        ])
+        .assert()
+        .code(2);
+    std::fs::write(home.path().join(".stream/config.json"), "{").unwrap();
+    bare(home.path())
+        .arg("whoami")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("config.json"));
+}
+
+#[test]
+fn a_sign_in_from_another_accounts_is_asked_for_again_and_never_sent() {
+    let old = FakeAccounts::start();
+    let new = FakeAccounts::start();
+    // Both fakes count their tokens from 1: skip one, or the two sign-ins get the same names.
+    new.slt(&ALICE);
+    let home = tempfile::tempdir().unwrap();
+    let api = closed_api();
+    cli(home.path(), &api, &old.url)
+        .args(["login", "--slt-stdin"])
+        .write_stdin(old.slt(&ALICE))
+        .assert()
+        .success();
+    // Due for a refresh, which must not go to the other Accounts.
+    expire_soon(home.path());
+    cli(home.path(), &api, &new.url)
+        .arg("whoami")
+        .assert()
+        .code(3)
+        .stderr(predicate::str::contains("login --force"));
+    cli(home.path(), &api, &new.url)
+        .args(["login", "--force", "--slt-stdin"])
+        .write_stdin(new.slt(&BOB))
+        .assert()
+        .success();
+    let saved = read_session(home.path());
+    assert_eq!(saved["accounts_url"], new.url);
+    // The old sign-in ended where it was made.
+    assert!(new.log().refreshes.is_empty() && new.log().revoked.is_empty());
+    assert_eq!(old.log().revoked.len(), 1);
 }

@@ -94,10 +94,11 @@ impl Config {
             .unwrap_or_else(|| PathBuf::from("."));
         Ok(Self {
             app_id: var("ACCOUNTS_APP_ID").unwrap_or_else(|| DEFAULT_APP_ID.into()),
-            api_url: var("STREAM_API_URL").unwrap_or_else(|| "http://127.0.0.1:8780".into()),
+            api_url: var("SILICON_STREAM_BACKEND_URL")
+                .unwrap_or_else(|| "http://127.0.0.1:8780".into()),
             ca_cert: var("STREAM_CA_CERT").map(PathBuf::from),
-            accounts_url: var("ACCOUNTS_URL")
-                .unwrap_or_else(|| "https://accounts.teamofsilicons.com".into()),
+            accounts_url: var("SILICON_ACCOUNTS_BACKEND_URL")
+                .unwrap_or_else(|| silicon_stream::proto::endpoints::ACCOUNTS_BACKEND_URL.into()),
             silicon,
             stk,
             viewers,

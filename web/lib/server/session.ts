@@ -22,6 +22,8 @@ export type { AccountKind, SessionAccount } from "../account";
 /** What the session cookie holds (sealed). */
 export interface StoredSession {
   v: 1;
+  /** The Silicon Accounts service these tokens came from: they are never sent to another one. */
+  ab: string;
   /** Access token (an EdDSA JWT, aud = this app, 30 minutes). */
   at: string;
   /** Refresh token (sar_…, rotates on every use). */
@@ -81,6 +83,8 @@ export function sessionFromCookie(cookie: string | undefined | null, now = Date.
   const value = unseal<StoredSession>(cookie, SESSION_PURPOSE);
   if (!value || value.v !== 1 || typeof value.at !== "string" || typeof value.rt !== "string" || typeof value.ae !== "number") return null;
   if (typeof value.re !== "number" || value.re <= now) return null;
+  // Made at another Silicon Accounts (the setting changed since): signed out here, sign in again.
+  if (value.ab !== serverEnv().accountsBackendUrl) return null;
   if (!value.acct || typeof value.acct.uuid !== "string") return null;
   return value;
 }
@@ -111,12 +115,15 @@ export interface PendingSignIn {
   r: string;
   /** Started at (epoch ms). */
   t: number;
+  /** The Silicon Accounts service that will be asked for the tokens. */
+  ab: string;
 }
 
 export function readPending(request: NextRequest): PendingSignIn[] {
   const list = unseal<PendingSignIn[]>(request.cookies.get(signinCookieName())?.value, SIGNIN_PURPOSE);
   if (!Array.isArray(list)) return [];
-  return list.filter(entry => entry && typeof entry.s === "string" && typeof entry.v === "string" && Date.now() - entry.t < SIGNIN_TTL_MS);
+  const { accountsBackendUrl } = serverEnv();
+  return list.filter(entry => entry && typeof entry.s === "string" && typeof entry.v === "string" && entry.ab === accountsBackendUrl && Date.now() - entry.t < SIGNIN_TTL_MS);
 }
 
 export function writePending(response: NextResponse, list: PendingSignIn[]): void {
