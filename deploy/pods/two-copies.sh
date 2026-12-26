@@ -184,16 +184,25 @@ trap 'exit 130' INT TERM
 STREAM_COPY_SECRET=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 export STREAM_COPY_SECRET
 
+# Says why an image does not build: the whole end of Docker's output, and its last lines marked with "why:".
+no_image() {
+  sed -E 's/^#[0-9]+ ([0-9]+\.[0-9]+ )?//' "$2" >"$2.plain"
+  tail -400 "$2.plain"
+  echo "the $1 does not build"
+  grep -vE '^(-+|[[:space:]]*|DONE.*|CANCELED)$' "$2.plain" | tail -4 | sed 's/^/why: /'
+  exit 1
+}
+
 echo "building"
-docker build -q -t "$run:test" -f "$here/test.Dockerfile" "$root" >"$STREAM_TEST_DIR/build-test" 2>&1 &
+docker build --progress=plain -t "$run:test" -f "$here/test.Dockerfile" "$root" >"$STREAM_TEST_DIR/build-test" 2>&1 &
 building=$!
 if [ -z "${STREAM_IMAGE:-}" ]; then
   export STREAM_IMAGE=$run:server
-  docker build -q -t "$STREAM_IMAGE" "$root" >"$STREAM_TEST_DIR/build-server" 2>&1 ||
-    { tail -60 "$STREAM_TEST_DIR/build-server"; echo "the server's image does not build"; exit 1; }
+  docker build --progress=plain -t "$STREAM_IMAGE" "$root" >"$STREAM_TEST_DIR/build-server" 2>&1 ||
+    no_image "server's image" "$STREAM_TEST_DIR/build-server"
 fi
 export STREAM_IMAGE
-wait $building || { tail -60 "$STREAM_TEST_DIR/build-test"; echo "the test's image does not build"; exit 1; }
+wait $building || no_image "test's image" "$STREAM_TEST_DIR/build-test"
 docker image inspect "$postgres" >/dev/null 2>&1 || docker pull -q "$postgres" >/dev/null || exit 1
 echo "image: $(docker image inspect -f '{{.Architecture}}, {{.Size}} bytes, user {{.Config.User}}' "$STREAM_IMAGE")"
 

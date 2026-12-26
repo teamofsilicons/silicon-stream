@@ -204,7 +204,7 @@ async fn take(
                 ClientMsg::OpenTrack {
                     req, name, mode, ..
                 } => {
-                    let track = json!({"type": "track_opened", "req": req, "track": {
+                    let track = json!({"t": "track_opened", "req": req, "track": {
                         "id": 7, "name": name, "mode": mode, "session": SESSION, "via": "quic",
                         "sender": {"uuid": BOB.uuid, "id": BOB.id, "kind": BOB.kind}}});
                     let opened: ServerMsg = serde_json::from_value(track).unwrap();
