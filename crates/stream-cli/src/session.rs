@@ -8,9 +8,9 @@
 //! refresh token *before* the request is sent (so a lost reply can be recovered by retrying
 //! with the same key), and the rotated tokens are written atomically before they are used.
 //!
-//! silicon-accounts-client 0.7.0 (the release on crates.io) has no keyed refresh for an app's
-//! public client and only revokes Silicon Accounts' own clients, so those two requests are sent
-//! here directly; token responses still parse into its [`TokenResponse`].
+//! silicon-accounts-client only revokes Silicon Accounts' own clients, and had no keyed refresh
+//! for an app's public client before 0.9 (`refresh_app_public_client_with_key`), so those two
+//! requests are sent here directly; token responses still parse into its [`TokenResponse`].
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;

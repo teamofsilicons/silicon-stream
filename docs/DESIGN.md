@@ -36,7 +36,7 @@ Shared rules for all crates:
 
 Key dependencies: `quinn` 0.11 (rustls 0.23, ring provider), `rcgen` (dev self-signed certs),
 `axum` 0.8 (with `ws`) served by `hyper` 1 (HTTP/1.1, for its timeouts), `tower-http` (CORS,
-body limits), `tokio`, `bytes`, `serde`/`serde_json`, `silicon-accounts-client` 0.7
+body limits), `tokio`, `bytes`, `serde`/`serde_json`, `silicon-accounts-client` 0.9
 (crates.io), `uuid` (v4/v7), `clap` 4, `reqwest` 0.13 (rustls; ring only in the package),
 `tokio-tungstenite` (tests / CLI not required), `time`.
 
@@ -361,8 +361,8 @@ points.
   `stream`) and then checks `iss` itself against `ACCOUNTS_ISSUER`.
   `AppClient::verify_access_token_locally` does not check the issuer.
 - The CLI sends keyed refresh (`grant_type=refresh_token` with an `Idempotency-Key`) and
-  public-client revoke directly with reqwest. crates.io `silicon-accounts-client` 0.7.0 has no
-  `refresh_app_public_client_with_key`, and its revoke only accepts Accounts' own client ids.
+  public-client revoke directly with reqwest. `silicon-accounts-client` 0.9.1 has
+  `refresh_app_public_client_with_key`, but its revoke only accepts Accounts' own client ids.
   Responses still parse into the crate's types. Switch once a release has both. Verified
   against a real local Accounts stack, including concurrent refreshes and revocation on logout.
 
