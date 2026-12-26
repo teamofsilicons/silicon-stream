@@ -812,8 +812,9 @@ async fn slow_request(world: &World, copy: u8) {
     line.write_all(start.as_bytes()).await.expect("writing");
     tokio::time::sleep(Duration::from_millis(300)).await;
     world.terminate(copy).await;
+    // About ten seconds: much longer than a copy with nothing to do needs to stop.
     for byte in rest.as_bytes().chunks(3) {
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        tokio::time::sleep(Duration::from_millis(1700)).await;
         line.write_all(byte)
             .await
             .expect("a stopping copy broke off a request");
