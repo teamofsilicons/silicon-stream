@@ -16,3 +16,21 @@ jobs:
         env:
           HEAD_BRANCH: ${{ github.head_ref }}
         run: test "$HEAD_BRANCH" = staging
+  promotion:
+    name: Main promotion has a tested candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: read
+    steps:
+      - name: Require the staging candidate status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          state=$(gh api "repos/$REPOSITORY/commits/$HEAD_SHA/statuses" --jq '[.[] | select(.context == "silicon/staging") | .state] | first // "missing"')
+          test "$state" = success
+
