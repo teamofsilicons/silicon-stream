@@ -1,0 +1,67 @@
+# Builds the packages of the command line `silicon-stream` for Silicon Apps, one for each system, and checks each one
+# on that system. It holds no secret and publishes nothing: the packages stay with the run for 30 days.
+#
+# It never starts by itself: by hand, or by pushing a commit to a branch `build/cli-…`. The second way also works before
+# this file is on `main`.
+name: Command line packages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["build/cli-*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  package:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux: built on an old system (glibc 2.28), because a program only starts where glibc is at least as new.
+          - target: linux-x86_64
+            os: ubuntu-24.04
+            container: quay.io/pypa/manylinux_2_28_x86_64@sha256:277f0f39fe27975b3e40beaab66f459089f574bd0429b84baa319052a9fada8a
+          - target: linux-aarch64
+            os: ubuntu-24.04-arm
+            container: quay.io/pypa/manylinux_2_28_aarch64@sha256:26d6f1dc5123defd732bff3c3684b6b641176f73f1fedd14bf232193169de671
+          - target: macos-aarch64
+            os: macos-15
+          - target: windows-x86_64
+            os: windows-2022
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+        with:
+          toolchain: "1.101"
+      - name: Build, pack and check
+        env:
+          PACKAGE_TARGET: ${{ matrix.target }}
+          # The assembler for Windows comes ready-made with the crypto package.
+          AWS_LC_SYS_PREBUILT_NASM: "1"
+        # The old Linux has an old Python too, and newer ones next to it. On Windows it is called `python`.
+        run: |
+          for python in /opt/python/cp313-cp313/bin/python3 python3 python; do
+            if command -v "$python" > /dev/null; then break; fi
+          done
+          "$python" scripts/package_cli.py --target "$PACKAGE_TARGET"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: silicon-stream-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
