@@ -19,7 +19,7 @@ jobs:
   promotion:
     name: Main promotion has a tested candidate
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 100
     permissions:
       contents: read
       statuses: read
@@ -31,6 +31,13 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          state=$(gh api "repos/$REPOSITORY/commits/$HEAD_SHA/statuses" --jq '[.[] | select(.context == "silicon/staging") | .state] | first // "missing"')
-          test "$state" = success
+          for _ in $(seq 1 120); do
+            state=$(gh api "repos/$REPOSITORY/commits/$HEAD_SHA/statuses" --jq '[.[] | select(.context == "silicon/staging") | .state] | first // "missing"')
+            case "$state" in
+              success) exit 0 ;;
+              failure|error) exit 1 ;;
+            esac
+            sleep 30
+          done
+          exit 1
 
