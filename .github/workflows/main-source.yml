@@ -1,0 +1,43 @@
+name: Main release source
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  source:
+    name: Main source is staging
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require a staging merge
+        env:
+          HEAD_BRANCH: ${{ github.head_ref }}
+        run: test "$HEAD_BRANCH" = staging
+  promotion:
+    name: Main promotion has a tested candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    permissions:
+      contents: read
+      statuses: read
+    steps:
+      - name: Require the staging candidate status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 120); do
+            state=$(gh api "repos/$REPOSITORY/commits/$HEAD_SHA/statuses" --jq '[.[] | select(.context == "silicon/staging") | .state] | first // "missing"')
+            case "$state" in
+              success) exit 0 ;;
+              failure|error) exit 1 ;;
+            esac
+            sleep 30
+          done
+          exit 1
+
