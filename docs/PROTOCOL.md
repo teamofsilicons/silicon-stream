@@ -28,7 +28,7 @@ Contents
 
 ---
 
-The [Interface guide](https://backend.stream.teamofsilicons.com/v1/interface.md) covers organization ownership, team permissions, Contacts, invitations and the public API contract.
+The [Interface guide](https://backend.stream.teamofsilicons.com/interface.md) covers organization ownership, team permissions, Contacts, invitations and the public API contract.
 
 ## 1. Conventions
 
@@ -83,7 +83,7 @@ Where it goes:
 - QUIC and WebSocket sessions: the `token` field of `hello`, never the URL. Before the token's
   `exp`, send `reauth` with a fresh token of the **same account** (`sub`). Sessions close at expiry with `token_expired`.
 
-The `accounts_url` to use is in `GET /v1/meta`. It is the address of the Accounts service, not the `iss` in its tokens.
+The `accounts_url` to use is in `GET /meta`. It is the address of the Accounts service, not the `iss` in its tokens.
 
 ## 3. Rules
 
@@ -154,19 +154,19 @@ Base URL: the API URL (default `https://backend.stream.teamofsilicons.com`). JSO
 | method & path | who | request | success |
 |---|---|---|---|
 | `GET /healthz` | anyone | | `200`, text `ok` |
-| `GET /v1/meta` | anyone | | `200` [Meta](#meta) |
-| `GET /v1/me` | signed in | | `200` [AccountRef](#me) |
-| `POST /v1/rooms` | signed in | [CreateRoom](#create-a-room) | `201` [Room](#room) |
-| `GET /v1/rooms` | signed in | `?include=shared` (optional) | `200` `{"rooms":[Room]}`: rooms the caller owns; with `include=shared`, then the rooms shared with it |
-| `GET /v1/rooms/{room}` | may join | | `200` Room with full `live` |
-| `PATCH /v1/rooms/{room}` | owner | [UpdateRoom](#update-a-room) | `200` Room; applied live |
-| `DELETE /v1/rooms/{room}` | owner | | `204`; every session is kicked (`room_deleted`) |
-| `POST /v1/rooms/{room}/send` | join + send | raw frame | `202` [SendReceipt](#9-http-send) |
-| `GET /v1/rooms/{room}/ws` | (token in `hello`) | WebSocket upgrade | `101`, [§8](#8-websocket-transport) |
+| `GET /meta` | anyone | | `200` [Meta](#meta) |
+| `GET /me` | signed in | | `200` [AccountRef](#me) |
+| `POST /rooms` | signed in | [CreateRoom](#create-a-room) | `201` [Room](#room) |
+| `GET /rooms` | signed in | `?include=shared` (optional) | `200` `{"rooms":[Room]}`: rooms the caller owns; with `include=shared`, then the rooms shared with it |
+| `GET /rooms/{room}` | may join | | `200` Room with full `live` |
+| `PATCH /rooms/{room}` | owner | [UpdateRoom](#update-a-room) | `200` Room; applied live |
+| `DELETE /rooms/{room}` | owner | | `204`; every session is kicked (`room_deleted`) |
+| `POST /rooms/{room}/send` | join + send | raw frame | `202` [SendReceipt](#9-http-send) |
+| `GET /rooms/{room}/ws` | (token in `hello`) | WebSocket upgrade | `101`, [§8](#8-websocket-transport) |
 
 A room the caller may not join answers `404 not_found`, exactly like a room that does not exist.
 
-- JSON request bodies (`POST /v1/rooms`, `PATCH /v1/rooms/{room}`) are at most 256 KiB
+- JSON request bodies (`POST /rooms`, `PATCH /rooms/{room}`) are at most 256 KiB
   (262144 bytes); a bigger one answers `413 payload_too_large`.
 - A method a path does not support answers `405 invalid_request`.
 - The server speaks **HTTP/1.1** (WebSocket upgrades included; no HTTP/2). A request head must
@@ -205,18 +205,18 @@ Every error has this body and a fitting status (codes in [§11](#11-error-codes-
 
 ### Meta
 
-`GET /v1/meta` tells a client where everything is. `ws_path` is a template: replace `{room}`.
+`GET /meta` tells a client where everything is. `ws_path` is a template: replace `{room}`.
 `quic.host` is also the TLS server name to use. With `quic.enabled: false` the server takes no
 QUIC, and the host is a name that never resolves: use the WebSocket. An answer without `enabled`
 comes from an older server, which takes QUIC.
 
 ```json Meta
-{"app_id":"silicon-stream","version":"0.1.0","quic":{"host":"backend.stream.teamofsilicons.com","port":443,"alpn":"silicon-stream/1","enabled":true},"ws_path":"/v1/rooms/{room}/ws","accounts_url":"https://backend.accounts.teamofsilicons.com","limits":{"max_frame_bytes":1048576,"max_tracks_per_session":32,"max_members":256,"max_rooms_per_owner":200}}
+{"app_id":"silicon-stream","version":"0.1.0","quic":{"host":"backend.stream.teamofsilicons.com","port":443,"alpn":"silicon-stream/1","enabled":true},"ws_path":"/rooms/{room}/ws","accounts_url":"https://backend.accounts.teamofsilicons.com","limits":{"max_frame_bytes":1048576,"max_tracks_per_session":32,"max_members":256,"max_rooms_per_owner":200}}
 ```
 
 ### Me
 
-`GET /v1/me` returns the token's account (an AccountRef):
+`GET /me` returns the token's account (an AccountRef):
 
 ```json AccountRef
 {"uuid":"550e8400-e29b-41d4-a716-446655440000","id":"si:alice","kind":"silicon"}
@@ -224,7 +224,7 @@ comes from an older server, which takes QUIC.
 
 ### Create a room
 
-`POST /v1/rooms`. Every field is optional: `name` defaults to `""` (unnamed, at most 100
+`POST /rooms`. Every field is optional: `name` defaults to `""` (unnamed, at most 100
 characters, no control characters), `join` to owner only, `send` to everyone.
 
 ```json CreateRoom
@@ -238,33 +238,33 @@ characters, no control characters), `join` to owner only, `send` to everyone.
 ### Room
 
 `id`, `name`, `owner`, `join` and `send` (output form), `created_at`, `updated_at` (last
-configuration change) and `live`. In `POST`/`PATCH` replies, `GET /v1/rooms` and
+configuration change) and `live`. In `POST`/`PATCH` replies, `GET /rooms` and
 `welcome`, `live` holds counts:
 
 ```json Room
 {"id":"0192f3a0-7c41-7d2e-9a8b-3c4d5e6f7a8b","name":"demo","owner":{"uuid":"550e8400-e29b-41d4-a716-446655440000","id":"si:alice","kind":"silicon"},"join":{"mode":"only","accounts":[{"uuid":"6f1c2a7e-3b9d-4c55-9e1a-2d4f8b7c6a01","id":"c:bob","kind":"carbon"}]},"send":{"mode":"everyone"},"created_at":"2026-10-31T12:00:00Z","updated_at":"2026-10-31T12:00:00Z","live":{"members":0,"tracks":0}}
 ```
 
-In `GET /v1/rooms/{room}`, `live` holds the [members](#member) and [tracks](#trackinfo):
+In `GET /rooms/{room}`, `live` holds the [members](#member) and [tracks](#trackinfo):
 
 ```json Room
 {"id":"0192f3a0-7c41-7d2e-9a8b-3c4d5e6f7a8b","name":"demo","owner":{"uuid":"550e8400-e29b-41d4-a716-446655440000","id":"si:alice","kind":"silicon"},"join":{"mode":"everyone"},"send":{"mode":"everyone"},"created_at":"2026-10-31T12:00:00Z","updated_at":"2026-10-31T12:05:00Z","live":{"members":[{"session":"0192f3a1-0000-7000-8000-00000000a11c","uuid":"550e8400-e29b-41d4-a716-446655440000","id":"si:alice","kind":"silicon","can_send":true,"receive":true,"via":"quic"}],"tracks":[{"id":1,"name":"chat","mode":"reliable","content_type":"text/plain","session":"0192f3a1-0000-7000-8000-00000000a11c","sender":{"uuid":"550e8400-e29b-41d4-a716-446655440000","id":"si:alice","kind":"silicon"},"via":"quic"}]}}
 ```
 
-`GET /v1/rooms`:
+`GET /rooms`:
 
 ```json RoomList
 {"rooms":[]}
 ```
 
-`GET /v1/rooms?include=shared` lists the rooms the caller owns (oldest first), then the rooms
+`GET /rooms?include=shared` lists the rooms the caller owns (oldest first), then the rooms
 **shared with it**, oldest first: rooms someone else owns whose `join` rule is `only` and names
 the caller. Rooms open to everyone (`everyone`, `except`) are never listed, since being let in
 is not being invited; join them by id. Any other `include` value answers `400 invalid_request`.
 
 ### Update a room
 
-`PATCH /v1/rooms/{room}`, owner only. Absent fields stay as they are; `"name":""` clears the
+`PATCH /rooms/{room}`, owner only. Absent fields stay as they are; `"name":""` clears the
 name. The reply is the Room (counts). Rule changes apply live ([§3](#3-rules)).
 
 ```json UpdateRoom
@@ -704,7 +704,7 @@ is lost, like everything that is sent while you are not connected.
 
 ## 8. WebSocket transport
 
-For systems without QUIC (browsers included): `GET {api_url}/v1/rooms/{room}/ws`, upgraded to a
+For systems without QUIC (browsers included): `GET {api_url}/rooms/{room}/ws`, upgraded to a
 WebSocket (`wss://` in production). The session semantics are those of QUIC:
 
 - **Text messages** are control messages: the same JSON objects, one per message, no length
@@ -749,7 +749,7 @@ connections open, the upgrade request answers `503 server_busy` instead.
 For one-shot senders (scripts, webhooks, systems without QUIC or WebSockets):
 
 ```
-POST /v1/rooms/{room}/send?track=<name>&mode=reliable|lossy
+POST /rooms/{room}/send?track=<name>&mode=reliable|lossy
 Authorization: Bearer <token>
 Content-Type: text/plain
 
@@ -791,8 +791,8 @@ Content-Type: text/plain
 | plain HTTP connections per server | 10000 | fixed; beyond it `503 server_busy` and close |
 | `max_frame_bytes` | 1048576 (1 MiB) default | server config; read `welcome.limits` |
 | `max_tracks_per_session` | 32 default | server config |
-| `max_members` | 256 sessions per room default | server config, `GET /v1/meta` |
-| `max_rooms_per_owner` | 200 default | server config, `GET /v1/meta` |
+| `max_members` | 256 sessions per room default | server config, `GET /meta` |
+| `max_rooms_per_owner` | 200 default | server config, `GET /meta` |
 | sessions per account | 200 live sessions default | server config (`STREAM_MAX_SESSIONS_PER_ACCOUNT`); `kicked` / `409` `too_many_sessions` |
 | connections per server | 10000 QUIC + WebSocket default | server config (`STREAM_MAX_CONNECTIONS`); QUIC `CONNECTION_REFUSED`, WebSocket `503 server_busy` |
 | reliable tracks per room | 512 open at a time | fixed; `too_many_tracks` |
@@ -887,9 +887,9 @@ They do not change room rules, reserve a place, acknowledge joining, or cause au
 
 | Route | Authority | Result |
 | --- | --- | --- |
-| `GET /v1/notifications` | public | `{enabled, ting_api_url, app_id, invitation_type}` |
-| `POST /v1/notifications/enable` | signed-in recipient | Registers **this caller** for notifications with a delegated Accounts proof; body cannot select another account. |
-| `POST /v1/rooms/{room}/invitations` | room owner | `{request_id, notification}`; `notification` preserves Ting's receipt, including blocked/silent status. |
+| `GET /notifications` | public | `{enabled, ting_api_url, app_id, invitation_type}` |
+| `POST /notifications/enable` | signed-in recipient | Registers **this caller** for notifications with a delegated Accounts proof; body cannot select another account. |
+| `POST /rooms/{room}/invitations` | room owner | `{request_id, notification}`; `notification` preserves Ting's receipt, including blocked/silent status. |
 
 Invitation body (unknown fields are rejected):
 

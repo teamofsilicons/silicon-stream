@@ -71,7 +71,7 @@ impl Quic {
     }
 }
 
-/// What `GET /v1/meta` says about QUIC.
+/// What `GET /meta` says about QUIC.
 fn quic_info(config: &Config, quic: Option<&Quic>) -> QuicInfo {
     let (host, port) = match quic {
         Some(quic) => (

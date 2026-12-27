@@ -143,16 +143,16 @@ async fn gate(auth: Option<String>) -> Result<(), Box<Response>> {
 async fn serve(mock: Mock) -> String {
     let app = Router::new()
         .route(
-            "/v1/meta",
+            "/meta",
             get(|State(m): State<Mock>, h: HeaderMap| async move {
-                record(&m, "GET", "/v1/meta".into(), &h, Value::Null, Body::new());
+                record(&m, "GET", "/meta".into(), &h, Value::Null, Body::new());
                 axum::Json(meta())
             }),
         )
         .route(
-            "/v1/me",
+            "/me",
             get(|State(m): State<Mock>, h: HeaderMap| async move {
-                let auth = record(&m, "GET", "/v1/me".into(), &h, Value::Null, Body::new());
+                let auth = record(&m, "GET", "/me".into(), &h, Value::Null, Body::new());
                 if let Err(r) = gate(auth).await {
                     return *r;
                 }
@@ -160,9 +160,9 @@ async fn serve(mock: Mock) -> String {
             }),
         )
         .route(
-            "/v1/rooms",
+            "/rooms",
             post(|State(m): State<Mock>, h: HeaderMap, body: Body| async move {
-                let auth = record(&m, "POST", "/v1/rooms".into(), &h, Value::Null, body.clone());
+                let auth = record(&m, "POST", "/rooms".into(), &h, Value::Null, body.clone());
                 if let Err(r) = gate(auth).await {
                     return *r;
                 }
@@ -171,7 +171,7 @@ async fn serve(mock: Mock) -> String {
                 (StatusCode::CREATED, axum::Json(room(&name, counts()))).into_response()
             })
             .get(|State(m): State<Mock>, h: HeaderMap| async move {
-                let auth = record(&m, "GET", "/v1/rooms".into(), &h, Value::Null, Body::new());
+                let auth = record(&m, "GET", "/rooms".into(), &h, Value::Null, Body::new());
                 if let Err(r) = gate(auth).await {
                     return *r;
                 }
@@ -179,10 +179,10 @@ async fn serve(mock: Mock) -> String {
             }),
         )
         .route(
-            "/v1/rooms/{room}",
+            "/rooms/{room}",
             get(
                 |State(m): State<Mock>, Path(id): Path<String>, h: HeaderMap| async move {
-                    let auth = record(&m, "GET", format!("/v1/rooms/{id}"), &h, Value::Null, Body::new());
+                    let auth = record(&m, "GET", format!("/rooms/{id}"), &h, Value::Null, Body::new());
                     if let Err(r) = gate(auth).await {
                         return *r;
                     }
@@ -198,7 +198,7 @@ async fn serve(mock: Mock) -> String {
             )
             .patch(
                 |State(m): State<Mock>, Path(id): Path<String>, h: HeaderMap, body: Body| async move {
-                    let auth = record(&m, "PATCH", format!("/v1/rooms/{id}"), &h, Value::Null, body.clone());
+                    let auth = record(&m, "PATCH", format!("/rooms/{id}"), &h, Value::Null, body.clone());
                     if let Err(r) = gate(auth).await {
                         return *r;
                     }
@@ -208,7 +208,7 @@ async fn serve(mock: Mock) -> String {
             )
             .delete(
                 |State(m): State<Mock>, Path(id): Path<String>, h: HeaderMap| async move {
-                    let auth = record(&m, "DELETE", format!("/v1/rooms/{id}"), &h, Value::Null, Body::new());
+                    let auth = record(&m, "DELETE", format!("/rooms/{id}"), &h, Value::Null, Body::new());
                     if let Err(r) = gate(auth).await {
                         return *r;
                     }
@@ -220,7 +220,7 @@ async fn serve(mock: Mock) -> String {
             ),
         )
         .route(
-            "/v1/rooms/{room}/send",
+            "/rooms/{room}/send",
             post(
                 |State(m): State<Mock>,
                  Path(id): Path<String>,
@@ -228,7 +228,7 @@ async fn serve(mock: Mock) -> String {
                  h: HeaderMap,
                  body: Body| async move {
                     let query = serde_json::to_value(&q).unwrap();
-                    let auth = record(&m, "POST", format!("/v1/rooms/{id}/send"), &h, query, body.clone());
+                    let auth = record(&m, "POST", format!("/rooms/{id}/send"), &h, query, body.clone());
                     if let Err(r) = gate(auth).await {
                         return *r;
                     }
@@ -280,7 +280,7 @@ async fn rooms_round_trip() {
     let seen = mock.last();
     assert_eq!(
         (seen.method.as_str(), seen.path.as_str()),
-        ("POST", "/v1/rooms")
+        ("POST", "/rooms")
     );
     assert_eq!(seen.content_type.as_deref(), Some("application/json"));
     assert_eq!(
@@ -329,7 +329,7 @@ async fn send_http_builds_the_request() {
         .unwrap();
     assert_eq!((receipt.delivered_to, receipt.track), (2, 4));
     let seen = mock.last();
-    assert_eq!(seen.path, format!("/v1/rooms/{ROOM}/send"));
+    assert_eq!(seen.path, format!("/rooms/{ROOM}/send"));
     assert_eq!(seen.query, json!({"track": "chat", "mode": "lossy"}));
     assert_eq!(seen.content_type.as_deref(), Some("text/plain"));
     assert_eq!(&seen.body[..], b"hi");

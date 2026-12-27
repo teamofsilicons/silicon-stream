@@ -23,8 +23,8 @@ use crate::pass_http::room_at;
 
 pub fn routes() -> Router<Arc<Hub>> {
     Router::new()
-        .route("/v1/people", get(search))
-        .route("/v1/people/resolve", get(resolve))
+        .route("/people", get(search))
+        .route("/people/resolve", get(resolve))
 }
 
 #[derive(Clone, Serialize)]

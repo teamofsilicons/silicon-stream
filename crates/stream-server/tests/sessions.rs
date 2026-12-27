@@ -337,7 +337,7 @@ async fn live_patch_kicks_and_revokes() {
         )
         .await
         .id;
-    let path = format!("/v1/rooms/{room}");
+    let path = format!("/rooms/{room}");
     let mut alice = t.quic(&ALICE, room).await;
     let mut bob = t.quic(&BOB, room).await;
     let mut carol = t.quic(&CAROL, room).await;
@@ -460,7 +460,7 @@ async fn delete_kicks_everyone() {
     let (status, _) = t
         .api(
             reqwest::Method::DELETE,
-            &format!("/v1/rooms/{room}"),
+            &format!("/rooms/{room}"),
             Some(&t.token(&ALICE)),
             None,
         )
@@ -924,7 +924,7 @@ async fn hello_timeout() {
     assert!(is_kicked(&msg, KickReason::ProtocolError), "{msg:?}");
     // WebSocket: connected, silent.
     let url = format!(
-        "ws://{}/v1/rooms/{room}/ws",
+        "ws://{}/rooms/{room}/ws",
         t.base.trim_start_matches("http://")
     );
     let (ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
@@ -1155,7 +1155,7 @@ async fn a_hello_still_verifying_at_shutdown_gets_server_shutdown() {
     let (mut send, mut recv) = conn.open_bi().await.unwrap();
     write_control(&mut send, &hello).await.unwrap();
     let url = format!(
-        "ws://{}/v1/rooms/{room}/ws",
+        "ws://{}/rooms/{room}/ws",
         t.base.trim_start_matches("http://")
     );
     let (ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();

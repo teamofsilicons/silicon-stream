@@ -175,7 +175,7 @@ pub enum JoinError {
     Refused(KickReason, String),
 }
 
-/// An HTTP-send request (`POST /v1/rooms/{room}/send`).
+/// An HTTP-send request (`POST /rooms/{room}/send`).
 pub struct HttpSend {
     pub membership: Option<crate::organizations::Membership>,
     /// The caller.
@@ -600,7 +600,7 @@ impl LiveRoom {
         self.inner().may_send_on(from, track, mode)
     }
 
-    /// `POST /v1/rooms/{room}/send`: the caller's virtual session sends one frame on the
+    /// `POST /rooms/{room}/send`: the caller's virtual session sends one frame on the
     /// named track, opening the session and the track on first use.
     pub fn http_send(&self, req: HttpSend) -> Result<HttpSent, Refusal> {
         let mut inner = self.inner();

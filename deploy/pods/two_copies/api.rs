@@ -85,11 +85,11 @@ async fn things(world: &World, door: Door) -> Things {
     let body = json!({"name": "Alice's room", "join": {"mode": "only", "accounts": [BOB.id, CAROL.id]},
                       "send": {"mode": "only", "accounts": [BOB.id]}});
     let room = world
-        .ask_as(&ALICE, door, Method::POST, "/v1/rooms", Some(body), 201)
+        .ask_as(&ALICE, door, Method::POST, "/rooms", Some(body), 201)
         .await;
     let body = json!({"name": "the studio's room", "organization": {"id": ORG, "teams": {"readers": "read", "writers": "write"}}});
     let org_room = world
-        .ask_as(&ALICE, door, Method::POST, "/v1/rooms", Some(body), 201)
+        .ask_as(&ALICE, door, Method::POST, "/rooms", Some(body), 201)
         .await;
     Things {
         room: id_of(&room),
@@ -105,47 +105,47 @@ fn many(n: u128) -> Vec<String> {
 }
 
 fn cases(method: &str, path: &str, t: &Things) -> Vec<Case> {
-    let room = format!("/v1/rooms/{}", t.room);
-    let org_room = format!("/v1/rooms/{}", t.org_room);
-    let nowhere = "/v1/rooms/0192f3a0-0000-7000-8000-00000000dead";
+    let room = format!("/rooms/{}", t.room);
+    let org_room = format!("/rooms/{}", t.org_room);
+    let nowhere = "/rooms/0192f3a0-0000-7000-8000-00000000dead";
     let send = format!("{room}/send?track=chat");
     let invite = |recipient: &str| json!({"request_id": Uuid::new_v4(), "recipient": recipient, "message": "Join us"});
     let contact = |id: &str| json!({"id": id, "name": "Bobby", "trust": 200, "note": "made up"});
     match (method, path) {
-        ("GET", "/v1/interface.md") => vec![case("normal", &ALICE, path, 200, "# ").signed_out()],
-        ("GET", "/v1/protocol.md") => {
+        ("GET", "/interface.md") => vec![case("normal", &ALICE, path, 200, "# ").signed_out()],
+        ("GET", "/protocol.md") => {
             vec![case("normal", &ALICE, path, 200, "server_shutdown").signed_out()]
         }
         ("GET", "/openapi.json") => {
             vec![case("normal", &ALICE, path, 200, "\"openapi\"").signed_out()]
         }
         ("GET", "/healthz") => vec![case("normal", &ALICE, path, 200, "ok").signed_out()],
-        ("GET", "/v1/meta") => vec![case("normal", &ALICE, path, 200, "\"quic\"").signed_out()],
-        ("GET", "/v1/notifications") => {
+        ("GET", "/meta") => vec![case("normal", &ALICE, path, 200, "\"quic\"").signed_out()],
+        ("GET", "/notifications") => {
             vec![case("normal", &ALICE, path, 200, "\"enabled\":true").signed_out()]
         }
-        ("GET", "/v1/me") => vec![
+        ("GET", "/me") => vec![
             case("normal", &ALICE, path, 200, ALICE.id),
             case("somebody else", &MALLORY, path, 200, MALLORY.id).never(ALICE.id),
         ],
-        ("GET", "/v1/organizations") => vec![
+        ("GET", "/organizations") => vec![
             case("normal", &ALICE, path, 200, "\"admin\":true"),
             case("a member", &BOB, path, 200, "\"admin\":false"),
             case("somebody else", &MALLORY, path, 200, "\"organizations\":[]").never("Studio"),
         ],
-        ("GET", "/v1/rooms") => vec![
+        ("GET", "/rooms") => vec![
             case("normal", &ALICE, path, 200, t.room.to_string()),
             case(
                 "shared with me",
                 &BOB,
-                "/v1/rooms?include=shared",
+                "/rooms?include=shared",
                 200,
                 t.room.to_string(),
             ),
             case(
                 "the organization's",
                 &CAROL,
-                "/v1/rooms?include=shared",
+                "/rooms?include=shared",
                 200,
                 t.org_room.to_string(),
             ),
@@ -153,7 +153,7 @@ fn cases(method: &str, path: &str, t: &Things) -> Vec<Case> {
             case(
                 "somebody else",
                 &MALLORY,
-                "/v1/rooms?include=shared",
+                "/rooms?include=shared",
                 200,
                 "\"rooms\"",
             )
@@ -161,12 +161,12 @@ fn cases(method: &str, path: &str, t: &Things) -> Vec<Case> {
             case(
                 "wrong include",
                 &ALICE,
-                "/v1/rooms?include=everything",
+                "/rooms?include=everything",
                 400,
                 "invalid_request",
             ),
         ],
-        ("POST", "/v1/rooms") => vec![
+        ("POST", "/rooms") => vec![
             case("normal", &ALICE, path, 201, "new 🦀")
                 .json(json!({"name": "new 🦀", "join": {"mode": "except", "accounts": [BOB.id]}})),
             case("nothing given", &ALICE, path, 201, "\"name\":\"\"").json(json!({})),
@@ -199,7 +199,7 @@ fn cases(method: &str, path: &str, t: &Things) -> Vec<Case> {
             case("too large", &ALICE, path, 413, "payload_too_large")
                 .json(json!({"name": "x".repeat(300_000)})),
         ],
-        ("GET", "/v1/rooms/{room}") => vec![
+        ("GET", "/rooms/{room}") => vec![
             case("normal", &ALICE, &room, 200, "Alice's room"),
             case("may join", &BOB, &room, 200, "Alice's room"),
             case(
@@ -219,9 +219,9 @@ fn cases(method: &str, path: &str, t: &Things) -> Vec<Case> {
             )
             .never("studio"),
             case("no such room", &ALICE, nowhere, 404, "not_found"),
-            case("not an id", &ALICE, "/v1/rooms/hello", 404, "not_found"),
+            case("not an id", &ALICE, "/rooms/hello", 404, "not_found"),
         ],
-        ("PATCH", "/v1/rooms/{room}") => vec![
+        ("PATCH", "/rooms/{room}") => vec![
             case("normal", &ALICE, &room, 200, "renamed").json(json!({"name": "renamed"})),
             case("the organization's", &ALICE, &org_room, 200, "\"read\"")
                 .json(json!({"organization": {"id": ORG, "teams": {"writers": "read"}}})),
@@ -231,14 +231,14 @@ fn cases(method: &str, path: &str, t: &Things) -> Vec<Case> {
                 .json(json!({"send": {"mode": "only", "accounts": 5}})),
             case("not JSON", &ALICE, &room, 400, "invalid_request").bytes(b"{".to_vec()),
         ],
-        ("DELETE", "/v1/rooms/{room}") => vec![
+        ("DELETE", "/rooms/{room}") => vec![
             case("may only join", &BOB, &room, 403, "forbidden"),
             case("somebody else", &MALLORY, &room, 404, "not_found"),
             case("normal", &ALICE, &room, 204, ""),
             case("already gone", &ALICE, &room, 404, "not_found"),
-            case("not an id", &ALICE, "/v1/rooms/hello", 404, "not_found"),
+            case("not an id", &ALICE, "/rooms/hello", 404, "not_found"),
         ],
-        ("POST", "/v1/rooms/{room}/send") => vec![
+        ("POST", "/rooms/{room}/send") => vec![
             case("normal", &BOB, &send, 202, "\"delivered_to\":0").bytes(b"hello".to_vec()),
             case(
                 "lossy",
@@ -284,7 +284,7 @@ fn cases(method: &str, path: &str, t: &Things) -> Vec<Case> {
             .bytes(b"hello".to_vec()),
             case("wrong mode", &BOB, format!("{send}&mode=fast"), 400, "").bytes(b"hello".to_vec()),
         ],
-        ("GET", "/v1/rooms/{room}/ws") => vec![
+        ("GET", "/rooms/{room}/ws") => vec![
             // Joining itself is tested in `sockets`.
             case(
                 "not a WebSocket",
@@ -294,9 +294,9 @@ fn cases(method: &str, path: &str, t: &Things) -> Vec<Case> {
                 "invalid_request",
             )
             .signed_out(),
-            case("not an id", &ALICE, "/v1/rooms/hello/ws", 404, "not_found").signed_out(),
+            case("not an id", &ALICE, "/rooms/hello/ws", 404, "not_found").signed_out(),
         ],
-        ("GET", "/v1/people") => vec![
+        ("GET", "/people") => vec![
             case(
                 "normal",
                 &ALICE,
@@ -341,7 +341,7 @@ fn cases(method: &str, path: &str, t: &Things) -> Vec<Case> {
                 "invalid_request",
             ),
         ],
-        ("GET", "/v1/people/resolve") => vec![
+        ("GET", "/people/resolve") => vec![
             case(
                 "normal",
                 &ALICE,
@@ -380,7 +380,7 @@ fn cases(method: &str, path: &str, t: &Things) -> Vec<Case> {
                 "invalid_request",
             ),
         ],
-        ("GET", "/v1/contacts") => vec![
+        ("GET", "/contacts") => vec![
             case("normal", &ALICE, path, 200, "\"total\""),
             case("somebody else", &MALLORY, path, 200, "\"total\":0").never("Bobby"),
             case(
@@ -405,7 +405,7 @@ fn cases(method: &str, path: &str, t: &Things) -> Vec<Case> {
                 "contacts_error",
             ),
         ],
-        ("POST", "/v1/contacts") => vec![
+        ("POST", "/contacts") => vec![
             case("normal", &ALICE, path, 200, "Bobby").json(contact(BOB.id)),
             case("somebody else, for herself", &MALLORY, path, 200, "Bobby")
                 .json(contact(ALICE.id)),
@@ -415,19 +415,19 @@ fn cases(method: &str, path: &str, t: &Things) -> Vec<Case> {
             case("unknown field", &ALICE, path, 400, "invalid_request")
                 .json(json!({"id": BOB.id, "name": "x", "trust": 1, "secret": 1})),
         ],
-        ("GET", "/v1/contacts/{uuid}") => vec![
-            case("save it first", &ALICE, "/v1/contacts", 200, "Bobby").json(contact(BOB.id)),
+        ("GET", "/contacts/{uuid}") => vec![
+            case("save it first", &ALICE, "/contacts", 200, "Bobby").json(contact(BOB.id)),
             case(
                 "normal",
                 &ALICE,
-                format!("/v1/contacts/{}", BOB.uuid),
+                format!("/contacts/{}", BOB.uuid),
                 200,
                 "Bobby",
             ),
             case(
                 "somebody else",
                 &MALLORY,
-                format!("/v1/contacts/{}", BOB.uuid),
+                format!("/contacts/{}", BOB.uuid),
                 404,
                 "contact_not_found",
             )
@@ -435,66 +435,66 @@ fn cases(method: &str, path: &str, t: &Things) -> Vec<Case> {
             case(
                 "not an id",
                 &ALICE,
-                "/v1/contacts/%20",
+                "/contacts/%20",
                 400,
                 "invalid_request",
             ),
         ],
-        ("DELETE", "/v1/contacts/{uuid}") => vec![
-            case("save it first", &ALICE, "/v1/contacts", 200, "Bobby").json(contact(CAROL.id)),
+        ("DELETE", "/contacts/{uuid}") => vec![
+            case("save it first", &ALICE, "/contacts", 200, "Bobby").json(contact(CAROL.id)),
             case(
                 "somebody else",
                 &MALLORY,
-                format!("/v1/contacts/{}", CAROL.uuid),
+                format!("/contacts/{}", CAROL.uuid),
                 404,
                 "contact_not_found",
             ),
             case(
                 "normal",
                 &ALICE,
-                format!("/v1/contacts/{}", CAROL.uuid),
+                format!("/contacts/{}", CAROL.uuid),
                 204,
                 "",
             ),
             case(
                 "already gone",
                 &ALICE,
-                format!("/v1/contacts/{}", CAROL.uuid),
+                format!("/contacts/{}", CAROL.uuid),
                 404,
                 "contact_not_found",
             ),
             case(
                 "not an id",
                 &ALICE,
-                "/v1/contacts/%20",
+                "/contacts/%20",
                 400,
                 "invalid_request",
             ),
         ],
-        ("GET", "/v1/contacts/photos/{photo}") => vec![
+        ("GET", "/contacts/photos/{photo}") => vec![
             case(
                 "normal",
                 &ALICE,
-                format!("/v1/contacts/photos/{PHOTO}"),
+                format!("/contacts/photos/{PHOTO}"),
                 200,
                 "PNG",
             ),
             case(
                 "somebody else",
                 &MALLORY,
-                format!("/v1/contacts/photos/{PHOTO}"),
+                format!("/contacts/photos/{PHOTO}"),
                 404,
                 "photo_not_found",
             ),
             case(
                 "not an id",
                 &ALICE,
-                "/v1/contacts/photos/me.png",
+                "/contacts/photos/me.png",
                 400,
                 "invalid_request",
             ),
         ],
-        ("POST", "/v1/notifications/enable") => vec![
+        ("POST", "/notifications/enable") => vec![
             case("normal", &ALICE, path, 200, ALICE.uuid.to_string()),
             case(
                 "somebody else, for herself",
@@ -505,7 +505,7 @@ fn cases(method: &str, path: &str, t: &Things) -> Vec<Case> {
             )
             .never(ALICE.uuid.to_string()),
         ],
-        ("POST", "/v1/rooms/{room}/invitations") => {
+        ("POST", "/rooms/{room}/invitations") => {
             let path = format!("{room}/invitations");
             let mut nil = invite(BOB.id);
             nil["request_id"] = json!(Uuid::nil());
@@ -557,7 +557,7 @@ pub async fn every_call() {
                 let mut all = cases(&method, path, &things);
                 assert_eq!(
                     all.iter().any(|c| c.status < 300),
-                    path != "/v1/rooms/{room}/ws",
+                    path != "/rooms/{room}/ws",
                     "{method} {path}: normal case"
                 );
                 if !public {
@@ -657,7 +657,7 @@ async fn sockets(world: &World, problems: &mut Vec<String>) {
     };
     for door in world.doors() {
         // Clients learn here whether there is QUIC, and where.
-        let meta = request(world, door, "GET", "/v1/meta", None, &Body::None).await;
+        let meta = request(world, door, "GET", "/meta", None, &Body::None).await;
         let quic = &meta.json()["quic"];
         let right = if world.quic() {
             quic["host"] == QUIC_NAME && quic["enabled"] != false
@@ -665,7 +665,7 @@ async fn sockets(world: &World, problems: &mut Vec<String>) {
             quic["host"] == "quic-is-off.invalid" && quic["enabled"] == false
         };
         if !right {
-            problems.push(format!("GET /v1/meta at {door:?} says about QUIC: {quic}"));
+            problems.push(format!("GET /meta at {door:?} says about QUIC: {quic}"));
         }
         let things = things(world, door).await;
         for &way in ways {

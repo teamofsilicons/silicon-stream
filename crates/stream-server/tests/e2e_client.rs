@@ -905,7 +905,7 @@ async fn connections_over_the_cap_are_refused_early() {
     assert!(e.message().contains("server_busy"), "{e:?}");
     // WebSocket: 503 server_busy instead of the upgrade.
     let url = format!(
-        "ws://{}/v1/rooms/{}/ws",
+        "ws://{}/rooms/{}/ws",
         server.base.trim_start_matches("http://"),
         room.id
     );

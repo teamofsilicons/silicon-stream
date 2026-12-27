@@ -102,7 +102,7 @@ which one a person reaches. One copy alone is enough too.
   the home. The primary key of the table makes two homes impossible.
 - **The other copies pass on** what they get for that room: HTTP requests, WebSocket and QUIC
   connections, both ways. Between copies QUIC has its own ALPN (`silicon-stream-copy/1`), which
-  is never offered to clients and is not in `/v1/meta`.
+  is never offered to clients and is not in `/meta`.
 - **Copies prove that they are copies** with `STREAM_COPY_SECRET`: an HMAC over the two copies,
   the time and the request, or over the keys of the one QUIC connection. Whoever sends such a
   mark from outside gains nothing by it. The home checks the person's token and access again.
@@ -258,14 +258,14 @@ Server shutdown (SIGINT/SIGTERM) is not a kick: every session gets `error` with 
   (reported once per track via `error`).
 
 ### 4.2 WebSocket (any system, including browsers)
-`GET /v1/rooms/{room}/ws` upgrades to WebSocket. Same session semantics:
+`GET /rooms/{room}/ws` upgrades to WebSocket. Same session semantics:
 - Text messages = control messages, the same JSON objects, no length prefix. First must be
   `hello` (the token travels in `hello`, never in the URL).
 - Binary messages = data: `[kind u8: 0x01 lossy | 0x02 reliable][track u32 BE][seq u32 BE][payload]`
   (seq is 0 for reliable).
 
 ### 4.3 HTTP send (one-shot, any system)
-`POST /v1/rooms/{room}/send?track=<name>&mode=reliable|lossy` with the raw body as the frame and
+`POST /rooms/{room}/send?track=<name>&mode=reliable|lossy` with the raw body as the frame and
 `Content-Type` as the track's content type. Needs join+send. The server keeps one virtual
 session per (account, room) with `via: "http"`, opening the named track on first use
 (`track_opened` to everyone) and closing it after 60 s without sends (`track_closed`, reason
@@ -305,7 +305,7 @@ session per (account, room) with `via: "http"`, opening the named track on first
 
 ## 5. HTTP API
 
-Base path `/v1`, JSON, `Authorization: Bearer <access token>` unless noted. Errors:
+Base path ``, JSON, `Authorization: Bearer <access token>` unless noted. Errors:
 `{"error": {"code": "...", "message": "...", "hint": "..."}}` with a fitting status. JSON
 bodies ≤ 256 KiB (`413 payload_too_large`); an unsupported method is `405 invalid_request`.
 
@@ -325,18 +325,18 @@ rather than `404` or an empty list.
 |---|---|---|
 | `GET /healthz` | anyone | `ok`: the program runs |
 | `GET /readyz` | anyone | `200 ready`, or `503` while the copy is stopping or Postgres does not answer |
-| `GET /v1/meta` | anyone | `{app_id:"stream", version, quic:{host,port,alpn,enabled}, ws_path, accounts_url, limits}` |
-| `GET /v1/me` | signed in | `{uuid,id,kind}` from the token |
-| `POST /v1/rooms` | signed in | body `{name?, join?, send?}` → `201` Room |
-| `GET /v1/rooms` | signed in | `{rooms:[Room]}` owned by the caller; `?include=shared` adds rooms others own whose `only` join rule names the caller |
-| `GET /v1/rooms/{room}` | may join | Room with `live:{members:[Member], tracks:[TrackInfo]}`; `404` if not allowed |
-| `PATCH /v1/rooms/{room}` | owner | `{name?, join?, send?}` → Room; applied live |
-| `DELETE /v1/rooms/{room}` | owner | `204`; kicks everyone (`room_deleted`) |
-| `POST /v1/rooms/{room}/send` | join+send | §4.3 |
-| `GET /v1/rooms/{room}/ws` | (hello) | §4.2 |
+| `GET /meta` | anyone | `{app_id:"stream", version, quic:{host,port,alpn,enabled}, ws_path, accounts_url, limits}` |
+| `GET /me` | signed in | `{uuid,id,kind}` from the token |
+| `POST /rooms` | signed in | body `{name?, join?, send?}` → `201` Room |
+| `GET /rooms` | signed in | `{rooms:[Room]}` owned by the caller; `?include=shared` adds rooms others own whose `only` join rule names the caller |
+| `GET /rooms/{room}` | may join | Room with `live:{members:[Member], tracks:[TrackInfo]}`; `404` if not allowed |
+| `PATCH /rooms/{room}` | owner | `{name?, join?, send?}` → Room; applied live |
+| `DELETE /rooms/{room}` | owner | `204`; kicks everyone (`room_deleted`) |
+| `POST /rooms/{room}/send` | join+send | §4.3 |
+| `GET /rooms/{room}/ws` | (hello) | §4.2 |
 
 Room = `{id, name, owner:{uuid,id,kind}, join:Rule, send:Rule, created_at, updated_at,
-live:{members:n, tracks:n}}` (`live` is counts in lists, full arrays in `GET /v1/rooms/{room}`).
+live:{members:n, tracks:n}}` (`live` is counts in lists, full arrays in `GET /rooms/{room}`).
 Room ids are UUIDv7 strings.
 
 Server config (env, also clap flags): `DATABASE_URL`, `STREAM_DATABASE_CONNECTIONS` (5),
@@ -368,7 +368,7 @@ let room = client.create_room(&CreateRoom { name: Some("demo".into()), join: Som
 client.list_rooms().await?; client.get_room(id).await?; client.update_room(id, &patch).await?;
 client.delete_room(id).await?; client.send_http(id, "chat", Mode::Reliable, "text/plain", body).await?;
 
-let mut session = client.join(&room.id, JoinOptions::default()).await?;   // QUIC, via /v1/meta
+let mut session = client.join(&room.id, JoinOptions::default()).await?;   // QUIC, via /meta
 let chat = session.open_track("chat", Mode::Reliable, Some("text/plain")).await?;
 chat.send(Bytes::from("hi")).await?;
 while let Some(event) = session.next_event().await {

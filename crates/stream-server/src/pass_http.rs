@@ -62,7 +62,7 @@ fn path_and_query(parts: &Parts) -> &str {
 
 /// The room of a request that the room's home has to answer.
 fn room_of(parts: &Parts) -> Option<Uuid> {
-    let rest = parts.uri.path().strip_prefix("/v1/rooms/")?;
+    let rest = parts.uri.path().strip_prefix("/rooms/")?;
     let (room, action) = rest.split_once('/').unwrap_or((rest, ""));
     let ours = match action {
         "" => matches!(
@@ -248,7 +248,7 @@ async fn read(mut answer: reqwest::Response, limit: usize) -> Option<Bytes> {
 
 /// A room with everybody in it, from the copy that runs it, as `me` may see it.
 pub async fn room_at(cluster: &Cluster, route: &Route, me: &Identity, room: Uuid) -> Option<Room> {
-    let path = format!("/v1/rooms/{room}");
+    let path = format!("/rooms/{room}");
     let answer = send_to(cluster, route, Method::GET, &path)
         .bearer_auth(me.token.expose())
         .send()
@@ -350,15 +350,15 @@ mod tests {
                 .unwrap();
             room_of(&request.into_parts().0)
         };
-        assert_eq!(of(Method::GET, format!("/v1/rooms/{room}")), Some(room));
-        let send = format!("/v1/rooms/{room}/send?track=a");
+        assert_eq!(of(Method::GET, format!("/rooms/{room}")), Some(room));
+        let send = format!("/rooms/{room}/send?track=a");
         assert_eq!(of(Method::POST, send.clone()), Some(room));
         for (method, path) in [
             (Method::GET, send),
-            (Method::GET, "/v1/rooms".into()),
-            (Method::GET, "/v1/rooms/nonsense".into()),
-            (Method::GET, format!("/v1/rooms/{room}/ws")),
-            (Method::GET, "/v1/meta".into()),
+            (Method::GET, "/rooms".into()),
+            (Method::GET, "/rooms/nonsense".into()),
+            (Method::GET, format!("/rooms/{room}/ws")),
+            (Method::GET, "/meta".into()),
         ] {
             assert_eq!(of(method, path.clone()), None, "{path}");
         }

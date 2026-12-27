@@ -19,13 +19,14 @@ use axum::extract::Request;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
-use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, MatchedPath, Path, Query, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
+use serde_json::Value;
 use futures::StreamExt;
 use serde::Deserialize;
 use silicon_stream_proto::{
@@ -62,7 +63,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .merge(crate::contacts::routes())
         .merge(crate::people::routes())
         .route(
-            "/v1/interface.md",
+            "/interface.md",
             get(|| async {
                 (
                     [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
@@ -71,7 +72,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
             }),
         )
         .route(
-            "/v1/protocol.md",
+            "/protocol.md",
             get(|| async {
                 (
                     [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
@@ -89,20 +90,21 @@ pub fn router(hub: Arc<Hub>) -> Router {
             }),
         )
         .route("/healthz", get(|| async { "ok" }))
+        .route("/health", get(health))
         .route("/readyz", get(ready))
-        .route("/v1/meta", get(meta))
-        .route("/v1/me", get(me))
-        .route("/v1/organizations", get(crate::organizations::list))
-        .route("/v1/notifications", get(crate::ting::info))
-        .route("/v1/notifications/enable", post(crate::ting::enable))
-        .route("/v1/rooms/{room}/invitations", post(crate::ting::invite))
-        .route("/v1/rooms", post(create_room).get(list_rooms))
+        .route("/meta", get(meta))
+        .route("/me", get(me))
+        .route("/organizations", get(crate::organizations::list))
+        .route("/notifications", get(crate::ting::info))
+        .route("/notifications/enable", post(crate::ting::enable))
+        .route("/rooms/{room}/invitations", post(crate::ting::invite))
+        .route("/rooms", post(create_room).get(list_rooms))
         .route(
-            "/v1/rooms/{room}",
+            "/rooms/{room}",
             get(get_room).patch(update_room).delete(delete_room),
         )
-        .route("/v1/rooms/{room}/send", post(send))
-        .route("/v1/rooms/{room}/ws", get(websocket))
+        .route("/rooms/{room}/send", post(send))
+        .route("/rooms/{room}/ws", get(websocket))
         // Innermost: what another copy has to answer goes there from here.
         .route_layer(axum::middleware::from_fn_with_state(
             hub.clone(),
@@ -110,7 +112,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         ))
         .fallback(|| async {
             Failure::new(StatusCode::NOT_FOUND, codes::NOT_FOUND, "No such API path.")
-                .hint("The API lives under /v1; see GET /v1/meta.")
+                .hint("See GET /meta for API details.")
         })
         .method_not_allowed_fallback(|| async {
             Failure::new(
@@ -146,6 +148,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
                 response
             },
         ))
+        .layer(axum::middleware::from_fn_with_state(hub.clone(), count_requests))
         .layer(cors())
         // Failures are logged where they happen (e.g. Accounts unreachable), not again here.
         .layer(
@@ -153,6 +156,20 @@ pub fn router(hub: Arc<Hub>) -> Router {
                 .on_failure(DefaultOnFailure::new().level(tracing::Level::DEBUG)),
         )
         .with_state(hub)
+}
+
+async fn health(State(hub): Shared) -> Json<Value> {
+    Json(hub.health.snapshot())
+}
+
+async fn count_requests(State(hub): Shared, request: Request, next: Next) -> Response {
+    let raw_path = request.uri().path().to_owned();
+    let path = request.extensions().get::<MatchedPath>().map(|route| route.as_str().to_owned()).unwrap_or_else(|| "<unmatched>".to_owned());
+    let response = next.run(request).await;
+    if !matches!(raw_path.as_str(), "/health" | "/healthz" | "/readyz" | "/health/live" | "/health/ready") {
+        hub.health.record(&path);
+    }
+    response
 }
 
 /// Any origin, bearer tokens only (no credentials), so a browser app on any site can use
@@ -504,7 +521,7 @@ pub(crate) async fn owned(hub: &Hub, raw: &str, me: &Identity) -> Answer<Joinabl
     Ok(found)
 }
 
-/// `POST /v1/rooms` and `PATCH /v1/rooms/{room}` bodies, read loosely so a bad rule is
+/// `POST /rooms` and `PATCH /rooms/{room}` bodies, read loosely so a bad rule is
 /// `invalid_rule` rather than a generic JSON error.
 #[derive(Deserialize)]
 struct RoomBody {
@@ -691,7 +708,7 @@ async fn list_rooms(
                 codes::INVALID_REQUEST,
                 "include takes one value: shared.",
             )
-            .hint("GET /v1/rooms lists the rooms you own; ?include=shared adds the rooms whose join rule names you."));
+            .hint("GET /rooms lists the rooms you own; ?include=shared adds the rooms whose join rule names you."));
         }
     };
     // The rooms are closed during shutdown; an empty list would be wrong.
@@ -863,7 +880,7 @@ async fn send(
             codes::PAYLOAD_TOO_LARGE,
             format!("The frame is larger than the {max}-byte limit."),
         )
-        .hint("Split it into smaller frames (see limits in GET /v1/meta).")
+        .hint("Split it into smaller frames (see limits in GET /meta).")
     };
     let announced = headers
         .get(header::CONTENT_LENGTH)

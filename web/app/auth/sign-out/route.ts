@@ -1,6 +1,6 @@
 /**
  * POST /auth/sign-out: ends this browser's sign-in to the app. The refresh token is revoked at Silicon Accounts
- * (POST /v1/oauth/revoke with the app's credentials; every token of the sign-in dies with it) and the session cookie is
+ * (POST /oauth/revoke with the app's credentials; every token of the sign-in dies with it) and the session cookie is
  * cleared. Same-origin only (CSRF guard). The Carbon's own sign-in at Silicon Accounts is untouched.
  *
  * A fetch (the account menu) gets 204; a plain form post (no script) is sent to /sign-in?signed_out=1.

@@ -109,7 +109,7 @@ async fn a_change_on_one_copy_is_seen_on_the_other() {
     let Some(two) = Two::new().await else { return };
     let (a, b) = (&two.a, &two.b);
     let room = open_room(a).await;
-    let path = format!("/v1/rooms/{room}");
+    let path = format!("/rooms/{room}");
     // Without anybody in it.
     let (status, _) = b.patch(&path, &ALICE, json!({"name": "from b"})).await;
     assert_eq!(status, StatusCode::OK);
@@ -158,7 +158,7 @@ async fn a_change_on_one_copy_is_seen_on_the_other() {
 
     // The lists count what the home wrote with its last sign of life.
     tokio::time::sleep(Duration::from_secs(2)).await;
-    let (_, list) = b.get("/v1/rooms", &ALICE).await;
+    let (_, list) = b.get("/rooms", &ALICE).await;
     let list: RoomList = serde_json::from_value(list).unwrap();
     assert!(
         matches!(list.rooms[0].live, RoomLive::Counts { members: 1, .. }),
@@ -363,7 +363,7 @@ async fn a_stopping_copy_gives_its_rooms_to_the_other() {
     assert_eq!(ready.status().as_u16(), 503);
     assert_eq!(ready.headers()["connection"], "close");
     // A WebSocket can still begin there: its answer says `Connection: upgrade`, not `close`.
-    let ws = format!("{}/v1/rooms/{busy}/ws", a_base.replace("http://", "ws://"));
+    let ws = format!("{}/rooms/{busy}/ws", a_base.replace("http://", "ws://"));
     tokio_tungstenite::connect_async(ws).await.unwrap();
     sender
         .send_msg(&silicon_stream_proto::ClientMsg::CloseTrack { track })
@@ -401,7 +401,7 @@ async fn a_stranger_never_starts_a_room() {
                 );
                 let quic = t.quic_hello(token, room, true).await;
                 assert!(is_kicked(&quic.first, KickReason::Unauthorized));
-                let send = format!("/v1/rooms/{room}/send?track=x");
+                let send = format!("/rooms/{room}/send?track=x");
                 let (status, _) = t
                     .api(Method::POST, &send, Some(token), Some(json!(1)))
                     .await;
@@ -429,7 +429,7 @@ async fn the_marks_between_copies_mean_nothing_from_outside() {
     let mut alice = two.a.ws(&ALICE, room).await;
     let home = two.database.home(room).await.unwrap();
     let http = reqwest::Client::new();
-    let path = format!("/v1/rooms/{room}");
+    let path = format!("/rooms/{room}");
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -444,7 +444,7 @@ async fn the_marks_between_copies_mean_nothing_from_outside() {
         for mark in &marks {
             // Whoever claims to be a copy without a valid proof is refused, also with a token.
             for token in ["", &t.token(&BOB), &t.token(&ALICE)] {
-                for path in [&path, "/v1/me"] {
+                for path in [&path, "/me"] {
                     let asked = http.get(format!("{}{path}", t.base)).bearer_auth(token);
                     let answer = asked.header("silicon-stream-copy", mark).send().await;
                     let answer = answer.unwrap();
@@ -455,7 +455,7 @@ async fn the_marks_between_copies_mean_nothing_from_outside() {
             }
         }
         // Nothing about it is offered to clients.
-        let (_, meta) = t.api(Method::GET, "/v1/meta", None, None).await;
+        let (_, meta) = t.api(Method::GET, "/meta", None, None).await;
         assert!(!meta.to_string().contains("copy"), "{meta}");
 
         for proof in [Vec::new(), vec![0; 64], vec![7; 64]] {

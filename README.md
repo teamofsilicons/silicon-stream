@@ -201,25 +201,25 @@ for requests, failures, and operational setup.
 
 ## Standalone interfaces
 
-The [Interface API guide](https://backend.stream.teamofsilicons.com/v1/interface.md) and [OpenAPI contract](https://backend.stream.teamofsilicons.com/openapi.json) cover personal and organization-owned rooms, team sharing, Contacts, Ting and the realtime transports.
+The [Interface API guide](https://backend.stream.teamofsilicons.com/interface.md) and [OpenAPI contract](https://backend.stream.teamofsilicons.com/openapi.json) cover personal and organization-owned rooms, team sharing, Contacts, Ting and the realtime transports.
 
 ## HTTP and WebSocket API
 
 Any language can use Stream without the Rust package. `docs/PROTOCOL.md` is the full reference:
 HTTP API, QUIC framing, WebSocket framing, HTTP send, limits and error codes. The base path is
-`/v1`, and every call except `/healthz`, `/v1/meta`, and `/v1/notifications` takes `Authorization: Bearer <access
+``, and every call except `/healthz`, `/meta`, and `/notifications` takes `Authorization: Bearer <access
 token>`. Browser apps on any origin may call the API (CORS: any origin, methods GET, POST,
 PATCH, DELETE, OPTIONS, headers `Authorization` and `Content-Type`, no cookies or other
 credentials).
 
 ```sh
-curl -s http://127.0.0.1:8780/v1/meta
+curl -s http://127.0.0.1:8780/meta
 curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-     --data-binary '{"temp":21.5}' "http://127.0.0.1:8780/v1/rooms/$ROOM/send?track=telemetry"
+     --data-binary '{"temp":21.5}' "http://127.0.0.1:8780/rooms/$ROOM/send?track=telemetry"
 # {"delivered_to":2,"track":1}
 ```
 
-WebSocket: `GET /v1/rooms/{room}/ws`. Text messages carry the JSON control messages (the
+WebSocket: `GET /rooms/{room}/ws`. Text messages carry the JSON control messages (the
 first must be `hello`, which carries the token). Binary messages carry frames. A small client
 for trying it by hand:
 
@@ -278,8 +278,8 @@ Each value can be set as an environment variable or as the matching flag
 | `STREAM_HTTP_ADDR` | `127.0.0.1:8780` | HTTP API and WebSocket listen address |
 | `STREAM_QUIC` | `on` | `off`: no UDP port is open, clients use the WebSocket, and the next settings up to the certificate are not needed |
 | `STREAM_QUIC_ADDR` | `0.0.0.0:8781` | QUIC (UDP) listen address |
-| `STREAM_PUBLIC_QUIC_HOST` | `localhost` | QUIC host advertised in `/v1/meta`, and the TLS name clients check; required unless `STREAM_DEV=1` |
-| `STREAM_PUBLIC_QUIC_PORT` | the bound port | QUIC port advertised in `/v1/meta` |
+| `STREAM_PUBLIC_QUIC_HOST` | `localhost` | QUIC host advertised in `/meta`, and the TLS name clients check; required unless `STREAM_DEV=1` |
+| `STREAM_PUBLIC_QUIC_PORT` | the bound port | QUIC port advertised in `/meta` |
 | `STREAM_TLS_CERT`, `STREAM_TLS_KEY` | | certificate chain and key (PEM); required unless `STREAM_DEV=1` |
 | `STREAM_DEV` | off | without a certificate, generate a self-signed one for localhost |
 | `STREAM_DEV_CERT_OUT` | `./stream-dev-cert.pem` | where that certificate's PEM is written |

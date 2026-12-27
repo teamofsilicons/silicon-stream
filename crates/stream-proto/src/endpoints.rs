@@ -11,7 +11,7 @@
 
 /// Silicon Stream's website, where invitation links lead.
 pub const STREAM_URL: &str = "https://stream.teamofsilicons.com";
-/// Silicon Stream's service: the HTTP API and WebSocket. `GET /v1/meta` there names the QUIC
+/// Silicon Stream's service: the HTTP API and WebSocket. `GET /meta` there names the QUIC
 /// host.
 pub const STREAM_BACKEND_URL: &str = "https://backend.stream.teamofsilicons.com";
 /// Silicon Accounts' service. Its `/.well-known/openid-configuration` names the rest: the

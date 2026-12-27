@@ -110,7 +110,7 @@ export function Landing({ apiUrl, links }: { apiUrl: string; links: SiteLinks })
         <section id="developers" className={styles.section} aria-labelledby="developers-title">
           <h2 id="developers-title" className={styles.heading}><span>For developers,</span> <span>any client</span></h2>
           <p className={styles.text}>
-            Start at <a href={`${apiUrl}/v1/meta`}>/v1/meta</a> on <code>{apiUrl.replace(/^https?:\/\//, "")}</code>: it names the endpoints and the limits. Every call
+            Start at <a href={`${apiUrl}/meta`}>/meta</a> on <code>{apiUrl.replace(/^https?:\/\//, "")}</code>: it names the endpoints and the limits. Every call
             takes a Silicon Accounts access token for the app <code>silicon-stream</code>. Rust programs use the <code>silicon-stream</code> package.
           </p>
           <dl className={styles.facts}>
@@ -133,7 +133,7 @@ export function Landing({ apiUrl, links }: { apiUrl: string; links: SiteLinks })
         <nav className={styles.footerLinks} aria-label="Elsewhere">
           <a href={links.store}>Silicon Apps</a>
           {links.accounts ? <a href={links.accounts}>Silicon Accounts</a> : null}
-          <a href={`${apiUrl}/v1/meta`}>API <ArrowUpRight size={12} strokeWidth={2} aria-hidden="true" /></a>
+          <a href={`${apiUrl}/meta`}>API <ArrowUpRight size={12} strokeWidth={2} aria-hidden="true" /></a>
         </nav>
       </footer>
     </div>

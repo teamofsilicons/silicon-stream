@@ -190,10 +190,10 @@ def main():
     else:
         run("systemctl", "start", "silicon-stream.service")
     wait_for(lambda: get("http://127.0.0.1:8780/healthz")[0] == 200, 60, "stream-server readiness")
-    status, body = get("http://127.0.0.1:8780/v1/meta")
+    status, body = get("http://127.0.0.1:8780/meta")
     meta = json.loads(body) if status == 200 else {}
     if meta.get("quic", {}).get("host") != HOST or meta.get("quic", {}).get("port") != 443:
-        raise RuntimeError("Unexpected /v1/meta: " + body.decode(errors="replace")[:300])
+        raise RuntimeError("Unexpected /meta: " + body.decode(errors="replace")[:300])
     wait_for(lambda: get(f"https://{HOST}/healthz")[0] == 200, 120, "public HTTPS readiness")
 
     record["status"] = "serving"

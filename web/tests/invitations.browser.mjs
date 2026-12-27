@@ -63,38 +63,38 @@ try {
     if(route.request().method()==='OPTIONS') return route.fulfill({status:204,headers:{'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Methods':'GET,POST,PATCH,DELETE','Access-Control-Allow-Headers':'authorization,content-type'}});
     const req=route.request();
     const contacts=url.searchParams.get('contacts')==='true';
-    if(url.pathname==='/v1/organizations') return json({account_uuid:me.uuid,organizations:[org],groups:['organization:studio'],share_targets:[team]});
-    if(url.pathname==='/v1/people/resolve'){
+    if(url.pathname==='/organizations') return json({account_uuid:me.uuid,organizations:[org],groups:['organization:studio'],share_targets:[team]});
+    if(url.pathname==='/people/resolve'){
       const id=url.searchParams.get('id');const found=[profile,carbon].find(p=>[p.id,p.uuid].includes(id));
       return json(found? person(found,contacts):{...me,name:me.display_name,trust:0});
     }
-    if(url.pathname==='/v1/people'){
+    if(url.pathname==='/people'){
       const q=(url.searchParams.get('q')||'').toLowerCase();
       const items=(url.searchParams.get('saved_only')==='true'?[...saved.values()]:[person(profile,contacts),person(carbon,contacts)])
         .filter(p=>!q || q==='studoi' && p.uuid===peer.uuid || (p.id+' '+p.name).toLowerCase().includes(q)).sort((a,b)=>b.trust-a.trust);
       return json({items,total:items.length});
     }
-    if(url.pathname.startsWith('/v1/contacts/photos/')) return route.fulfill({status:200,contentType:'image/png',headers:{'Access-Control-Allow-Origin':origin},body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l6kAAAAASUVORK5CYII=','base64')});
-    if(url.pathname.startsWith('/v1/contacts/')) {
+    if(url.pathname.startsWith('/contacts/photos/')) return route.fulfill({status:200,contentType:'image/png',headers:{'Access-Control-Allow-Origin':origin},body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l6kAAAAASUVORK5CYII=','base64')});
+    if(url.pathname.startsWith('/contacts/')) {
       const id=url.pathname.split('/').at(-1);
       if(req.method()==='DELETE'){saved.delete(id);return route.fulfill({status:204,headers:{'Access-Control-Allow-Origin':origin}});}
       const p=saved.get(id);return p?json(contact(p)):route.fulfill({status:404,contentType:'application/json',headers:{'Access-Control-Allow-Origin':origin},body:JSON.stringify({error:{code:'contact_not_found',message:'No saved contact.'}})});
     }
-    if(url.pathname==='/v1/contacts' && req.method()==='POST'){
+    if(url.pathname==='/contacts' && req.method()==='POST'){
       const body=req.postDataJSON();const base=[carbon,profile].find(p=>p.uuid===body.id);assert.ok(base);const record={...base,name:body.name,trust:body.trust,photo_id:body.photo_id};saved.set(base.uuid,record);return json(contact(record));
     }
-    if(url.pathname==='/v1/rooms' && req.method()==='POST'){
+    if(url.pathname==='/rooms' && req.method()==='POST'){
       const spec=req.postDataJSON();creations.push(spec);Object.assign(orgRoom,spec);
       for(const key of ['join','send']) if(spec[key]?.accounts) {
         orgRoom[key]={...spec[key],accounts:spec[key].accounts.map(id=>[peer,carbon,me].find(p=>p.id===id||p.uuid===id))};
       }
       return json(orgRoom);
     }
-    if(url.pathname==='/v1/rooms') return json({rooms:[room,orgRoom]});
-    if(url.pathname===`/v1/rooms/${orgRoom.id}`) return json({...orgRoom,live:{members,tracks:[]}});
-    if(url.pathname===`/v1/rooms/${room.id}`) return json({...room,live:{members,tracks:[]}});
-    if(url.pathname==='/v1/notifications') return json({enabled:true,app_id:'silicon-stream',ting_api_url:'http://127.0.0.1:49996'});
-    if(url.pathname==='/v1/notifications/enable') {enabled++;return json({id:'sub_fixture'});}
+    if(url.pathname==='/rooms') return json({rooms:[room,orgRoom]});
+    if(url.pathname===`/rooms/${orgRoom.id}`) return json({...orgRoom,live:{members,tracks:[]}});
+    if(url.pathname===`/rooms/${room.id}`) return json({...room,live:{members,tracks:[]}});
+    if(url.pathname==='/notifications') return json({enabled:true,app_id:'silicon-stream',ting_api_url:'http://127.0.0.1:49996'});
+    if(url.pathname==='/notifications/enable') {enabled++;return json({id:'sub_fixture'});}
     if(url.pathname.endsWith('/invitations')) {
       const request=route.request().postDataJSON();invitations.push(request);
       if(request.recipient.startsWith('team:'))return json({request_id:request.request_id,notification:{status:'complete',recipients:[{recipient:peer.uuid,notification:{status:'accepted'}}]}});

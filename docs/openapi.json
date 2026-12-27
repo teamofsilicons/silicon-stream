@@ -11,7 +11,7 @@
     }
   ],
   "externalDocs": {
-    "url": "https://backend.stream.teamofsilicons.com/v1/interface.md"
+    "url": "https://backend.stream.teamofsilicons.com/interface.md"
   },
   "security": [
     {
@@ -19,7 +19,7 @@
     }
   ],
   "paths": {
-    "/v1/interface.md": {
+    "/interface.md": {
       "get": {
         "operationId": "interfaceGuide",
         "summary": "Frontend integration guide",
@@ -48,7 +48,7 @@
         "security": []
       }
     },
-    "/v1/protocol.md": {
+    "/protocol.md": {
       "get": {
         "operationId": "wireProtocol",
         "summary": "WebSocket and QUIC wire specification",
@@ -136,7 +136,7 @@
         "security": []
       }
     },
-    "/v1/meta": {
+    "/meta": {
       "get": {
         "operationId": "getMeta",
         "summary": "Discover limits and transports",
@@ -165,7 +165,7 @@
         "security": []
       }
     },
-    "/v1/me": {
+    "/me": {
       "get": {
         "operationId": "getAccount",
         "summary": "Read the signed-in account",
@@ -193,7 +193,7 @@
         }
       }
     },
-    "/v1/organizations": {
+    "/organizations": {
       "get": {
         "operationId": "listOrganizations",
         "summary": "Read current organization membership and team share targets",
@@ -221,7 +221,7 @@
         }
       }
     },
-    "/v1/rooms": {
+    "/rooms": {
       "get": {
         "operationId": "listRooms",
         "summary": "List owned rooms and optional shared rooms",
@@ -309,7 +309,7 @@
         }
       }
     },
-    "/v1/rooms/{room}": {
+    "/rooms/{room}": {
       "get": {
         "operationId": "getRoom",
         "summary": "Read a room with its members and tracks",
@@ -425,7 +425,7 @@
         ]
       }
     },
-    "/v1/rooms/{room}/send": {
+    "/rooms/{room}/send": {
       "post": {
         "operationId": "sendFrame",
         "summary": "Publish one frame",
@@ -510,7 +510,7 @@
         }
       }
     },
-    "/v1/rooms/{room}/ws": {
+    "/rooms/{room}/ws": {
       "get": {
         "operationId": "joinWebSocket",
         "summary": "Upgrade to a live room connection",
@@ -541,10 +541,10 @@
           }
         ],
         "security": [],
-        "description": "Send the Stream token in the first hello message. See https://backend.stream.teamofsilicons.com/v1/protocol.md for control messages, track frames, renewal and close events."
+        "description": "Send the Stream token in the first hello message. See https://backend.stream.teamofsilicons.com/protocol.md for control messages, track frames, renewal and close events."
       }
     },
-    "/v1/people": {
+    "/people": {
       "get": {
         "operationId": "searchPeople",
         "summary": "Suggest Carbon and Silicon accounts",
@@ -652,7 +652,7 @@
         ]
       }
     },
-    "/v1/people/resolve": {
+    "/people/resolve": {
       "get": {
         "operationId": "resolvePerson",
         "summary": "Read a profile with optional saved name and picture",
@@ -698,7 +698,7 @@
         ]
       }
     },
-    "/v1/contacts": {
+    "/contacts": {
       "get": {
         "operationId": "listContacts",
         "summary": "List saved contacts for the current account",
@@ -839,7 +839,7 @@
         }
       }
     },
-    "/v1/contacts/{uuid}": {
+    "/contacts/{uuid}": {
       "get": {
         "operationId": "getContact",
         "summary": "Read one saved contact",
@@ -908,7 +908,7 @@
         ]
       }
     },
-    "/v1/contacts/photos/{photo}": {
+    "/contacts/photos/{photo}": {
       "get": {
         "operationId": "getContactPhoto",
         "summary": "Read a private contact picture",
@@ -948,7 +948,7 @@
         ]
       }
     },
-    "/v1/notifications": {
+    "/notifications": {
       "get": {
         "operationId": "notificationInfo",
         "summary": "Discover the Ting invitation type",
@@ -1004,7 +1004,7 @@
         "security": []
       }
     },
-    "/v1/notifications/enable": {
+    "/notifications/enable": {
       "post": {
         "operationId": "enableInvitations",
         "summary": "Enable Ting invitations for this account",
@@ -1033,7 +1033,7 @@
         }
       }
     },
-    "/v1/rooms/{room}/invitations": {
+    "/rooms/{room}/invitations": {
       "post": {
         "operationId": "invite",
         "summary": "Send an account, receiver or team invitation via Ting",

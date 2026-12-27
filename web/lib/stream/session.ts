@@ -78,7 +78,7 @@ export class RoomSession {
       return;
     }
     if (this.stopped) return;
-    const url = `${token.apiUrl.replace(/^http/, "ws")}/v1/rooms/${encodeURIComponent(this.room)}/ws`;
+    const url = `${token.apiUrl.replace(/^http/, "ws")}/rooms/${encodeURIComponent(this.room)}/ws`;
     let ws: WebSocket;
     try {
       ws = new WebSocket(url);

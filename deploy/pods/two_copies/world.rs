@@ -380,12 +380,12 @@ impl World {
         let body = json!({"name": "made up", "join": {"mode": "everyone"}});
         id_of(
             &self
-                .ask_as(owner, door, Method::POST, "/v1/rooms", Some(body), 201)
+                .ask_as(owner, door, Method::POST, "/rooms", Some(body), 201)
                 .await,
         )
     }
 
-    /// `POST /v1/rooms/{room}/send`: how many people it was for.
+    /// `POST /rooms/{room}/send`: how many people it was for.
     pub async fn send_http(
         &self,
         user: &User,
@@ -411,7 +411,7 @@ impl World {
         payload: Vec<u8>,
     ) -> Result<u64, String> {
         let url = format!(
-            "{}/v1/rooms/{room}/send?track={track}&mode={mode}",
+            "{}/rooms/{room}/send?track={track}&mode={mode}",
             door.http()
         );
         let request = self

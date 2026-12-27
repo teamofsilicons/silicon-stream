@@ -84,7 +84,7 @@ Frames are never stored.
 
 ## Release
 
-The public API guide is available at `/v1/interface.md`, with the HTTP contract at `/openapi.json` and the realtime protocol at `/v1/protocol.md`. Publish the guide URL in the Stream app’s Interface settings. The relay uses `ACCOUNTS_APP_SECRET` for app-token introspection and user-bound Contacts proofs. Organization access comes from the work account’s Stream token. `SILICON_ACCOUNTS_BACKEND_URL`, `SILICON_CONTACTS_BACKEND_URL` and `SILICON_ORGANIZATIONS_BACKEND_URL` default to the production services; the issuer and signing keys come from the `/.well-known/openid-configuration` of the Accounts service.
+The public API guide is available at `/interface.md`, with the HTTP contract at `/openapi.json` and the realtime protocol at `/protocol.md`. Publish the guide URL in the Stream app’s Interface settings. The relay uses `ACCOUNTS_APP_SECRET` for app-token introspection and user-bound Contacts proofs. Organization access comes from the work account’s Stream token. `SILICON_ACCOUNTS_BACKEND_URL`, `SILICON_CONTACTS_BACKEND_URL` and `SILICON_ORGANIZATIONS_BACKEND_URL` default to the production services; the issuer and signing keys come from the `/.well-known/openid-configuration` of the Accounts service.
 
 The runtime settings enable Ting invitations with `SILICON_TING_BACKEND_URL`; their links
 lead to `SILICON_STREAM_URL` (the website). They reuse the Stream app's existing Accounts secret. The first
@@ -128,7 +128,7 @@ without affecting relay traffic, remove `SILICON_TING_BACKEND_URL` and restart S
    extracts it into `/opt/silicon-stream/releases/<revision>/` and runs `install.py` from there.
    The installer checks every bundled file against `build.json`, writes the configuration, units
    and secret file, switches `/opt/silicon-stream/current`, restarts Caddy, waits for the
-   certificate, syncs it, (re)starts stream-server and checks `/healthz`, `/v1/meta` (QUIC host
+   certificate, syncs it, (re)starts stream-server and checks `/healthz`, `/meta` (QUIC host
    backend.stream.teamofsilicons.com, port 443) and public HTTPS. The installed and previous release
    are in `/etc/silicon-stream/deployed.json` and `/opt/silicon-stream/previous-release`. To roll
    back, point `current` at the previous release and restart `silicon-stream`.
@@ -164,7 +164,7 @@ Namecheap replaces the whole zone, so never run two DNS writers at once.
 
 ```sh
 python3 deploy/ssm.py $INSTANCE <(printf 'systemctl status silicon-stream silicon-stream-caddy --no-pager\njournalctl -u silicon-stream -n 50 --no-pager\nfree -m\n')
-curl -s https://backend.stream.teamofsilicons.com/v1/meta
+curl -s https://backend.stream.teamofsilicons.com/meta
 ```
 
 Backups: the only state is `rooms.json` (room names and rules; frames are never stored). It is

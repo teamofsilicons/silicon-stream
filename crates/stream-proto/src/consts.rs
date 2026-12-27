@@ -1,13 +1,13 @@
 //! Protocol constants and the default limits from `docs/DESIGN.md` §4.4.
 //!
 //! Limits marked "default" are server configuration (env-overridable); clients learn the live
-//! values from `welcome.limits` and `GET /v1/meta`. The others are fixed by the protocol.
+//! values from `welcome.limits` and `GET /meta`. The others are fixed by the protocol.
 
 use std::time::Duration;
 
 /// QUIC ALPN of protocol version 1.
 pub const ALPN: &[u8] = b"silicon-stream/1";
-/// [`ALPN`] as a string (as advertised in `GET /v1/meta`).
+/// [`ALPN`] as a string (as advertised in `GET /meta`).
 pub const ALPN_STR: &str = "silicon-stream/1";
 /// Wire protocol version (the number in [`ALPN`]).
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -26,14 +26,14 @@ pub const DEFAULT_HTTP_ADDR: &str = "127.0.0.1:8780";
 pub const DEFAULT_QUIC_ADDR: &str = "0.0.0.0:8781";
 /// Default `STREAM_PUBLIC_QUIC_HOST`.
 pub const DEFAULT_PUBLIC_QUIC_HOST: &str = "localhost";
-/// The QUIC host in `GET /v1/meta` of a server that takes no QUIC. Names under `.invalid` never
+/// The QUIC host in `GET /meta` of a server that takes no QUIC. Names under `.invalid` never
 /// resolve, so a client that does not know about that fails at once.
 pub const QUIC_OFF_HOST: &str = "quic-is-off.invalid";
 
 /// HTTP API base path.
-pub const API_BASE: &str = "/v1";
-/// WebSocket path template (`{room}` is the room id), as advertised in `GET /v1/meta`.
-pub const WS_PATH: &str = "/v1/rooms/{room}/ws";
+pub const API_BASE: &str = "";
+/// WebSocket path template (`{room}` is the room id), as advertised in `GET /meta`.
+pub const WS_PATH: &str = "/rooms/{room}/ws";
 
 /// Largest client → server control message (the JSON bytes, without the 4-byte length
 /// prefix).
