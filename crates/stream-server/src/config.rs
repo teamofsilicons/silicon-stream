@@ -28,9 +28,13 @@ use crate::proof::CopySecret;
 /// How long a QUIC listener may withhold the stream credit the server needs to open a
 /// reliable track's stream before it is kicked `too_slow`.
 pub const UNI_STREAM_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long an HTTP client has to send a request head; also the longest an idle keep-alive
-/// connection stays open.
+/// How long an HTTP client has to send a request head, from its first byte. A new connection has
+/// that long from the start.
 pub const HTTP_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long an HTTP connection may be quiet between two requests. Longer than the load balancer
+/// keeps it (900 s): otherwise a request can be on its way while the server closes the connection,
+/// and the load balancer answers it with 502.
+pub const HTTP_QUIET_TIMEOUT: Duration = Duration::from_secs(910);
 /// How long an HTTP request body may take to arrive in full.
 pub const HTTP_BODY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Most plain HTTP connections open at once (WebSocket sessions count toward
@@ -277,10 +281,14 @@ pub struct Config {
     #[arg(skip = UNI_STREAM_TIMEOUT)]
     pub uni_stream_timeout: Duration,
 
-    /// How long an HTTP client has to send each request head (also the longest a keep-alive
-    /// connection may sit idle); then the connection is closed.
+    /// How long an HTTP client has to send each request head, from its first byte (a new
+    /// connection: from the start); then the connection is closed.
     #[arg(skip = HTTP_HEADER_TIMEOUT)]
     pub http_header_timeout: Duration,
+
+    /// How long an HTTP connection may be quiet between two requests; then it is closed.
+    #[arg(skip = HTTP_QUIET_TIMEOUT)]
+    pub http_quiet_timeout: Duration,
 
     /// How long an HTTP request body may take to arrive in full; then the request is
     /// answered 408.
@@ -358,6 +366,7 @@ impl Default for Config {
             jwks_refetch_interval: JWKS_REFETCH_MIN_INTERVAL,
             uni_stream_timeout: UNI_STREAM_TIMEOUT,
             http_header_timeout: HTTP_HEADER_TIMEOUT,
+            http_quiet_timeout: HTTP_QUIET_TIMEOUT,
             http_body_timeout: HTTP_BODY_TIMEOUT,
             max_http_connections: MAX_HTTP_CONNECTIONS,
             worker_threads: None,
@@ -486,8 +495,11 @@ impl Config {
                 anyhow::bail!("{name} must be at least 1");
             }
         }
-        if self.http_header_timeout.is_zero() || self.http_body_timeout.is_zero() {
-            anyhow::bail!("the HTTP header and body timeouts must be longer than zero");
+        if self.http_header_timeout.is_zero()
+            || self.http_quiet_timeout.is_zero()
+            || self.http_body_timeout.is_zero()
+        {
+            anyhow::bail!("the HTTP header, quiet and body timeouts must be longer than zero");
         }
         if self.accounts_app_id.trim().is_empty() {
             anyhow::bail!("ACCOUNTS_APP_ID must not be empty");
@@ -578,11 +590,19 @@ mod tests {
         assert_eq!(
             (
                 c.http_header_timeout,
+                c.http_quiet_timeout,
                 c.http_body_timeout,
                 c.max_http_connections
             ),
-            (HTTP_HEADER_TIMEOUT, HTTP_BODY_TIMEOUT, MAX_HTTP_CONNECTIONS)
+            (
+                HTTP_HEADER_TIMEOUT,
+                HTTP_QUIET_TIMEOUT,
+                HTTP_BODY_TIMEOUT,
+                MAX_HTTP_CONNECTIONS
+            )
         );
+        // The load balancer keeps a quiet connection for 900 s, and has to be the first to close it.
+        assert!(HTTP_QUIET_TIMEOUT > Duration::from_secs(900));
         assert!(!format!("{c:?}").contains("sa_app_x"));
         assert_eq!(c.accounts_app_secret.as_ref().unwrap().expose(), "sa_app_x");
         let d = Config::default();

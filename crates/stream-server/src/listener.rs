@@ -1,27 +1,32 @@
 //! The HTTP listener: HTTP/1.1 connections (WebSocket upgrades included), served with hyper
 //! directly because `axum::serve` sets no timeouts.
 //!
-//! - A connection has `http_header_timeout` to send each request head, and may sit idle
-//!   between requests no longer than that, so a peer trickling (or never sending) a request
-//!   cannot hold a connection before any token is checked. Request bodies have their own
-//!   deadline (`http_body_timeout`, see `http`).
+//! - A connection has `http_header_timeout` to send each request head, from its first byte, so a
+//!   peer trickling (or never sending) a request cannot hold a connection before any token is
+//!   checked. Request bodies have their own deadline (`http_body_timeout`, see `http`).
+//! - Between two requests a connection may be quiet for `http_quiet_timeout`, longer than the load
+//!   balancer keeps it (see `quiet`).
 //! - At most `max_http_connections` plain HTTP connections are open at once (apart from the
 //!   QUIC + WebSocket count, which an upgraded WebSocket joins); over it, a new connection
-//!   gets 503 `server_busy` and is closed.
+//!   gets 503 `server_busy` and is closed. While more than half of them are taken, a connection
+//!   is closed after its answer (which says so), so quiet connections never fill the places.
 //! - An answer can come before the whole request was read (401, 413 and others). The rest is
 //!   then read and thrown away before the connection is closed, up to a limit: closing with
 //!   unread data resets the connection, and a client that is still writing loses its answer.
 //! - On shutdown, accepting stops and open connections finish the request they are serving.
 
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::Router;
+use hyper::StatusCode;
 use hyper::body::Incoming;
+use hyper::header::{CONNECTION, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::{Service, service_fn};
-use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
 use silicon_stream_proto::{ApiError, ApiErrorBody, codes};
 use tokio::io::AsyncReadExt;
@@ -30,6 +35,7 @@ use tokio::sync::Semaphore;
 use tokio_util::task::TaskTracker;
 
 use crate::hub::Hub;
+use crate::quiet::{self, Watched};
 
 /// Pause after a failed `accept` (e.g. out of file descriptors) before trying again.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
@@ -55,10 +61,6 @@ impl Unread {
 pub async fn serve(hub: Arc<Hub>, listener: TcpListener, app: Router) {
     let max = hub.config.max_http_connections;
     let slots = Arc::new(Semaphore::new(max as usize));
-    let mut builder = http1::Builder::new();
-    builder
-        .timer(TokioTimer::new())
-        .header_read_timeout(hub.config.http_header_timeout);
     let connections = TaskTracker::new();
     let stop = hub.shutdown.clone();
     loop {
@@ -83,12 +85,29 @@ pub async fn serve(hub: Arc<Hub>, listener: TcpListener, app: Router) {
         let service = {
             let app = TowerToHyperService::new(app.clone());
             let unread = unread.clone();
+            let slots = slots.clone();
             service_fn(move |mut request: hyper::Request<Incoming>| {
                 request.extensions_mut().insert(unread.clone());
-                app.call(request)
+                let answer = app.call(request);
+                let slots = slots.clone();
+                async move {
+                    let mut answer = answer.await?;
+                    // The answer that begins a WebSocket needs its own `Connection: upgrade`.
+                    if answer.status() != StatusCode::SWITCHING_PROTOCOLS
+                        && slots.available_permits() * 2 < max as usize
+                    {
+                        answer
+                            .headers_mut()
+                            .insert(CONNECTION, HeaderValue::from_static("close"));
+                    }
+                    Ok::<_, Infallible>(answer)
+                }
             })
         };
-        let mut conn = builder
+        let (tcp, timer) = quiet::watch(tcp, hub.config.http_header_timeout);
+        let mut conn = http1::Builder::new()
+            .timer(timer)
+            .header_read_timeout(hub.config.http_quiet_timeout)
             .serve_connection(TokioIo::new(tcp), service)
             .with_upgrades();
         let stop = stop.clone();
@@ -107,7 +126,8 @@ pub async fn serve(hub: Arc<Hub>, listener: TcpListener, app: Router) {
             if unread.is_set()
                 && let Some(parts) = conn.into_parts()
             {
-                read_rest(parts.io.into_inner()).await;
+                let tcp: Watched = parts.io.into_inner();
+                read_rest(tcp.into_inner()).await;
             }
             drop(slot);
         });

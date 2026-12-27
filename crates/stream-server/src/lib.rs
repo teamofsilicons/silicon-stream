@@ -44,6 +44,7 @@ mod people;
 mod place;
 mod proof;
 mod quic;
+mod quiet;
 mod rooms;
 mod server;
 mod session;
