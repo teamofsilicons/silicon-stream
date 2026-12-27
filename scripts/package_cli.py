@@ -83,9 +83,9 @@ def pack(target, number, binary, output):
                 entry.size, entry.mode = len(data), mode
                 tar.addfile(entry, io.BytesIO(data))
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    archive.with_name(archive.name + ".sha256").write_text(
-        f"{digest}  {archive.name}\n", encoding="utf-8", newline="\n"  # Windows would end the line differently, and shasum -c would fail
-    )
+    # Windows would end the line differently, and `shasum -c` would not find the archive.
+    line = f"{digest}  {archive.name}\n"
+    archive.with_name(archive.name + ".sha256").write_text(line, encoding="utf-8", newline="\n")
     return archive, digest
 
 
