@@ -170,10 +170,12 @@ A room the caller may not join answers `404 not_found`, exactly like a room that
   (262144 bytes); a bigger one answers `413 payload_too_large`.
 - A method a path does not support answers `405 invalid_request`.
 - The server speaks **HTTP/1.1** (WebSocket upgrades included; no HTTP/2). A request head must
-  arrive within 10 s, which is also the longest an idle keep-alive connection stays open; the
-  connection is closed otherwise. A request body must arrive in full within 30 s, otherwise the
-  request answers `408 invalid_request`. A server holds at most 10000 plain HTTP connections at
-  once; a new one beyond that gets `503 server_busy` and is closed.
+  arrive within 10 s of its first byte (on a new connection, within 10 s of connecting); the
+  connection is closed otherwise. Between two requests a connection may be quiet for up to 910 s.
+  A request body must arrive in full within 30 s, otherwise the request answers
+  `408 invalid_request`. A server holds at most 10000 plain HTTP connections at once; a new one
+  beyond that gets `503 server_busy` and is closed. While more than half of them are taken,
+  answers say `Connection: close`, and the connection ends.
 - When the server answers before it has read the whole request body (`401`, `404`, `413` and
   others), the answer says `Connection: close`, and the connection ends. Send the next request on
   a new one. The server still reads up to 2 MiB of the body for up to 2 s, so that a client that
@@ -787,7 +789,8 @@ Content-Type: text/plain
 | control message, server → client | ≤ 4194304 bytes (4 MiB) of JSON | a whole `welcome` always fits |
 | JSON request body (HTTP) | ≤ 262144 bytes (256 KiB) | `413 payload_too_large` |
 | HTTP version | HTTP/1.1 | WebSocket upgrades over it; no HTTP/2 |
-| HTTP request head / body deadline | 10 s / 30 s | head: the connection closes (also an idle keep-alive); body: `408 invalid_request` |
+| HTTP request head / body deadline | 10 s / 30 s | head: the connection closes; body: `408 invalid_request` |
+| quiet HTTP connection between two requests | 910 s | then it closes |
 | plain HTTP connections per server | 10000 | fixed; beyond it `503 server_busy` and close |
 | `max_frame_bytes` | 1048576 (1 MiB) default | server config; read `welcome.limits` |
 | `max_tracks_per_session` | 32 default | server config |

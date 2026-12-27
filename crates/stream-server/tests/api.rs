@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use common::*;
 use reqwest::Method;
 use serde_json::{Value, json};
-use silicon_stream_proto::{Meta, Room, RoomList, RoomLive};
+use silicon_stream_proto::{ClientMsg, Meta, Room, RoomList, RoomLive, ServerMsg, Token};
 use uuid::Uuid;
 
 fn code(v: &Value) -> &str {
@@ -727,22 +727,48 @@ async fn read_until_closed(tcp: &mut tokio::net::TcpStream, wait: Duration) -> O
         .map(|_| String::from_utf8_lossy(&got).into_owned())
 }
 
-/// Connections that never send a request head, send it too slowly, or sit idle after a
-/// request are closed after `http_header_timeout`, before any token is checked (SECU-2).
+/// One whole answer from a connection that stays open afterwards.
+async fn read_answer(tcp: &mut tokio::net::TcpStream) -> String {
+    use tokio::io::AsyncReadExt;
+    let mut got = Vec::new();
+    let mut buffer = [0; 1024];
+    loop {
+        let text = String::from_utf8_lossy(&got).into_owned();
+        if let Some((head, body)) = text.split_once("\r\n\r\n") {
+            let length = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .expect("an answer with a length");
+            if body.len() == length.parse::<usize>().unwrap() {
+                return text;
+            }
+        }
+        let n = tokio::time::timeout(WAIT, tcp.read(&mut buffer))
+            .await
+            .unwrap_or_else(|_| panic!("no whole answer: {text}"))
+            .unwrap();
+        assert!(n > 0, "closed after: {text}");
+        got.extend_from_slice(&buffer[..n]);
+    }
+}
+
+const HEALTH: &[u8] = b"GET /healthz HTTP/1.1\r\nHost: test\r\n\r\n";
+
+/// Connections that never send a request head or send it too slowly are closed after
+/// `http_header_timeout`, before any token is checked (SECU-2). That holds for the first request
+/// of a connection and for a later one, where the time counts from the first byte.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn slow_or_idle_http_connections_are_closed() {
+async fn slow_http_connections_are_closed() {
     use tokio::io::AsyncWriteExt;
-    let t = TestServer::start_with(|c| c.http_header_timeout = Duration::from_millis(300)).await;
+    let limit = Duration::from_millis(500);
+    // `http_quiet_timeout` is the real one, 910 s: nothing here may wait for it.
+    let t = TestServer::start_with(|c| c.http_header_timeout = limit).await;
+    let start = b"GET /healthz HTTP/1.1\r\nHost: test\r\n";
+    let wait = Duration::from_secs(5);
+
     let mut silent = raw_http(&t).await;
     let mut slow = raw_http(&t).await;
-    slow.write_all(b"GET /healthz HTTP/1.1\r\nHost: test\r\n")
-        .await
-        .unwrap();
-    let mut idle = raw_http(&t).await;
-    idle.write_all(b"GET /healthz HTTP/1.1\r\nHost: test\r\n\r\n")
-        .await
-        .unwrap();
-    let wait = Duration::from_secs(3);
+    slow.write_all(start).await.unwrap();
     assert!(
         read_until_closed(&mut silent, wait).await.is_some(),
         "a connection that never sent a request stayed open"
@@ -751,13 +777,165 @@ async fn slow_or_idle_http_connections_are_closed() {
         read_until_closed(&mut slow, wait).await.is_some(),
         "a connection with an unfinished request head stayed open"
     );
-    let answered = read_until_closed(&mut idle, wait)
+
+    // The same on a connection that already had an answer and was quiet for longer than the limit.
+    for trickles in [false, true] {
+        let mut tcp = raw_http(&t).await;
+        tcp.write_all(HEALTH).await.unwrap();
+        read_answer(&mut tcp).await;
+        tokio::time::sleep(limit * 2).await;
+        let began = tokio::time::Instant::now();
+        tcp.write_all(start).await.unwrap();
+        let (mut read, mut write) = tcp.into_split();
+        // One byte now and then does not give it more time.
+        let trickle = tokio::spawn(async move {
+            while trickles && write.write_all(b"x").await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            write
+        });
+        let mut rest = Vec::new();
+        let closed = tokio::time::timeout(
+            wait,
+            tokio::io::AsyncReadExt::read_to_end(&mut read, &mut rest),
+        )
+        .await;
+        assert!(closed.is_ok(), "an unfinished head stayed open: {trickles}");
+        assert!(rest.is_empty(), "{}", String::from_utf8_lossy(&rest));
+        let took = began.elapsed();
+        assert!(
+            took >= limit - Duration::from_millis(50),
+            "too early: {took:?}"
+        );
+        trickle.abort();
+    }
+    t.stop().await;
+}
+
+/// Between two requests a connection may be quiet for longer than `http_header_timeout`, and still
+/// answers: the load balancer uses it again, and a request that meets a closing connection is
+/// answered with 502. After `http_quiet_timeout` it is closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quiet_http_connection_stays_open_and_answers() {
+    use tokio::io::AsyncWriteExt;
+    let limit = Duration::from_millis(200);
+    let quiet = Duration::from_secs(2);
+    let t = TestServer::start_with(|c| {
+        c.http_header_timeout = limit;
+        c.http_quiet_timeout = quiet;
+    })
+    .await;
+    let mut tcp = raw_http(&t).await;
+    for pause in [0, 1, 4, 5] {
+        tokio::time::sleep(limit * pause).await;
+        // The head comes in two parts, within its time.
+        tcp.write_all(&HEALTH[..10]).await.unwrap();
+        tokio::time::sleep(limit / 4).await;
+        tcp.write_all(&HEALTH[10..]).await.unwrap();
+        let answer = read_answer(&mut tcp).await;
+        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+        assert!(!answer.contains("connection: close"), "{answer}");
+    }
+    let began = tokio::time::Instant::now();
+    let rest = read_until_closed(&mut tcp, quiet * 3)
         .await
-        .expect("an idle keep-alive connection stayed open");
-    assert!(answered.starts_with("HTTP/1.1 200 "), "{answered}");
-    // Ordinary requests are unaffected.
-    let (status, _) = t.api(Method::GET, "/healthz", None, None).await;
-    assert_eq!(status, StatusCode::OK);
+        .expect("a quiet connection stayed open for ever");
+    assert!(rest.is_empty(), "{rest}");
+    let took = began.elapsed();
+    assert!(took >= quiet - limit, "closed too early: {took:?}");
+    t.stop().await;
+}
+
+/// `http_header_timeout` is only for the head: a body may take longer, also on a connection that
+/// was used before, and so may everything on a WebSocket.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_time_for_a_head_does_not_count_for_bodies_and_websockets() {
+    use tokio::io::AsyncWriteExt;
+    let limit = Duration::from_millis(200);
+    let t = TestServer::start_with(|c| c.http_header_timeout = limit).await;
+    let room = t
+        .create_room(&ALICE, json!({"join": {"mode": "everyone"}}))
+        .await;
+
+    let mut tcp = raw_http(&t).await;
+    let body = br#"{"name":"slow"}"#;
+    let head = format!(
+        "POST /v1/rooms HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        t.token(&ALICE),
+        body.len()
+    );
+    for _ in 0..2 {
+        tcp.write_all(head.as_bytes()).await.unwrap();
+        for part in body.chunks(3) {
+            tokio::time::sleep(limit / 2).await;
+            tcp.write_all(part).await.unwrap();
+        }
+        let answer = read_answer(&mut tcp).await;
+        assert!(answer.starts_with("HTTP/1.1 201 "), "{answer}");
+    }
+
+    // A WebSocket on a connection that was used and quiet before, as from the load balancer.
+    let mut tcp = raw_http(&t).await;
+    tcp.write_all(HEALTH).await.unwrap();
+    read_answer(&mut tcp).await;
+    tokio::time::sleep(limit * 2).await;
+    let url = format!(
+        "ws://{}/v1/rooms/{}/ws",
+        t.base.trim_start_matches("http://"),
+        room.id
+    );
+    let tcp = tokio_tungstenite::MaybeTlsStream::Plain(tcp);
+    let (ws, _) = tokio_tungstenite::client_async(url, tcp).await.unwrap();
+    let mut peer = WsPeer::from_stream(ws);
+    peer.send_msg(&ClientMsg::Hello {
+        token: Token::new(t.token(&BOB)),
+        room: room.id,
+        receive: true,
+        client: None,
+    })
+    .await;
+    peer.wait_for("welcome", |m| matches!(m, ServerMsg::Welcome(_)))
+        .await;
+    for n in 0..3 {
+        // Quiet for longer than the limit, then a little.
+        tokio::time::sleep(limit * 2).await;
+        peer.send_msg(&ClientMsg::Ping { n }).await;
+        peer.wait_for("pong", |m| matches!(m, ServerMsg::Pong { n: k } if *k == n))
+            .await;
+    }
+    t.stop().await;
+}
+
+/// Quiet connections never fill the places for connections: while more than half of them are taken,
+/// a connection is closed after its answer, and the answer says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quiet_http_connections_leave_places_for_others() {
+    use tokio::io::AsyncWriteExt;
+    let t = TestServer::start_with(|c| c.max_http_connections = 4).await;
+    let mut kept = Vec::new();
+    for _ in 0..2 {
+        let mut tcp = raw_http(&t).await;
+        tcp.write_all(HEALTH).await.unwrap();
+        let answer = read_answer(&mut tcp).await;
+        assert!(!answer.contains("connection: close"), "{answer}");
+        kept.push(tcp);
+    }
+    // Two of four places are taken by quiet connections. The others are used again and again.
+    for _ in 0..20 {
+        let mut tcp = raw_http(&t).await;
+        tcp.write_all(HEALTH).await.unwrap();
+        let answer = read_until_closed(&mut tcp, WAIT)
+            .await
+            .expect("it stayed open while more than half of the places were taken");
+        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+        assert!(answer.contains("connection: close"), "{answer}");
+    }
+    // The first two still answer, and are kept.
+    for tcp in &mut kept {
+        tcp.write_all(HEALTH).await.unwrap();
+        let answer = read_answer(tcp).await;
+        assert!(!answer.contains("connection: close"), "{answer}");
+    }
     t.stop().await;
 }
 
