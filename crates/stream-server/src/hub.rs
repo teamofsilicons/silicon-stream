@@ -3,16 +3,19 @@
 //! HTTP-send idle sweeper.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::{Duration, Instant};
 
+use serde_json::{Value, json};
 use silicon_stream_proto::AccountUuid;
 use silicon_stream_proto::{Meta, Room, RoomLive};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
-use serde_json::{Value, json};
 
 use crate::accounts::Accounts;
 use crate::cluster::Cluster;
@@ -60,20 +63,42 @@ pub struct HealthMetrics {
 }
 
 impl HealthMetrics {
-    pub fn new() -> Self { Self { started: Instant::now(), requests_total: AtomicU64::new(0), requests_by_endpoint: Mutex::new(HashMap::new()) } }
+    pub fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            requests_total: AtomicU64::new(0),
+            requests_by_endpoint: Mutex::new(HashMap::new()),
+        }
+    }
     pub fn record(&self, endpoint: &str) {
         self.requests_total.fetch_add(1, Ordering::Relaxed);
-        if let Ok(mut counts) = self.requests_by_endpoint.lock() { *counts.entry(endpoint.to_owned()).or_default() += 1; }
+        if let Ok(mut counts) = self.requests_by_endpoint.lock() {
+            *counts.entry(endpoint.to_owned()).or_default() += 1;
+        }
     }
     pub fn snapshot(&self) -> Value {
         let used = proc_kb("VmRSS");
         let total = proc_kb_from("/proc/meminfo", "MemTotal");
-        let (storage_used, storage_total) = std::process::Command::new("df").args(["-Pk", "."]).output().ok()
+        let (storage_used, storage_total) = std::process::Command::new("df")
+            .args(["-Pk", "."])
+            .output()
+            .ok()
             .and_then(|output| String::from_utf8(output.stdout).ok())
             .and_then(|text| text.lines().last().map(str::to_owned))
-            .and_then(|line| { let fields: Vec<_> = line.split_whitespace().collect(); Some((fields.get(2)?.parse::<u64>().ok()? * 1024, fields.get(1)?.parse::<u64>().ok()? * 1024)) })
-            .map(|(used, total)| (Some(used), Some(total))).unwrap_or((None, None));
-        let requests_by_endpoint = self.requests_by_endpoint.lock().map(|counts| counts.clone()).unwrap_or_default();
+            .and_then(|line| {
+                let fields: Vec<_> = line.split_whitespace().collect();
+                Some((
+                    fields.get(2)?.parse::<u64>().ok()? * 1024,
+                    fields.get(1)?.parse::<u64>().ok()? * 1024,
+                ))
+            })
+            .map(|(used, total)| (Some(used), Some(total)))
+            .unwrap_or((None, None));
+        let requests_by_endpoint = self
+            .requests_by_endpoint
+            .lock()
+            .map(|counts| counts.clone())
+            .unwrap_or_default();
         json!({"status":"ok", "service":"silicon-stream", "uptime_seconds":self.started.elapsed().as_secs(),
             "memory":{"used_bytes":used.map(|value| value * 1024),"total_bytes":total.map(|value| value * 1024)},
             "storage":{"used_bytes":storage_used,"total_bytes":storage_total},
@@ -82,11 +107,25 @@ impl HealthMetrics {
     }
 }
 
-impl Default for HealthMetrics { fn default() -> Self { Self::new() } }
+impl Default for HealthMetrics {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
-fn proc_kb(key: &str) -> Option<u64> { proc_kb_from("/proc/self/status", key) }
+fn proc_kb(key: &str) -> Option<u64> {
+    proc_kb_from("/proc/self/status", key)
+}
 fn proc_kb_from(path: &str, key: &str) -> Option<u64> {
-    std::fs::read_to_string(path).ok()?.lines().find_map(|line| { let (name, value) = line.split_once(':')?; (name == key).then(|| value.split_whitespace().next()?.parse::<u64>().ok()).flatten() })
+    std::fs::read_to_string(path)
+        .ok()?
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            (name == key)
+                .then(|| value.split_whitespace().next()?.parse::<u64>().ok())
+                .flatten()
+        })
 }
 
 impl Hub {
