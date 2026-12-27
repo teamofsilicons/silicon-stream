@@ -309,11 +309,12 @@ TLS-terminating proxy (`https://`, `wss://`). QUIC terminates TLS itself, with
 `STREAM_TLS_CERT` / `STREAM_TLS_KEY` and a public `STREAM_PUBLIC_QUIC_HOST`. Open UDP 8781.
 
 The HTTP listener speaks HTTP/1.1 only (no HTTP/2, so have the proxy talk HTTP/1.1 to it). It
-closes a connection whose request head takes more than 10 s (also an idle keep-alive
-connection), answers `408` to a request body that takes more than 30 s, and holds at most 10000
-plain HTTP connections (a new one beyond that gets `503 server_busy`). These are fixed. The
-proxy should still apply its own timeouts, WebSocket message-size limits and rate limits:
-the server has no rate limits yet (see `docs/DESIGN.md` §8).
+closes a connection whose request head takes more than 10 s, answers `408` to a request body that
+takes more than 30 s, and holds at most 10000 plain HTTP connections (a new one beyond that gets
+`503 server_busy`). Between two requests a connection may be quiet for 910 s; the proxy has to
+close a quiet one earlier (ours does after 900 s), or a request can meet a connection that is just
+closing. These are fixed. The proxy should still apply its own timeouts, WebSocket message-size
+limits and rate limits: the server has no rate limits yet (see `docs/DESIGN.md` §8).
 
 ## Limits
 
@@ -322,7 +323,7 @@ the server has no rate limits yet (see `docs/DESIGN.md` §8).
 | frame | 1 MiB by default (`STREAM_MAX_FRAME_BYTES`, at most 64 MiB) |
 | control message | 64 KiB of JSON from clients, 4 MiB from the server (a `welcome` always carries the whole room) |
 | JSON request body | 256 KiB |
-| HTTP | HTTP/1.1; request head within 10 s, body within 30 s; at most 10000 plain HTTP connections |
+| HTTP | HTTP/1.1; request head within 10 s, body within 30 s, quiet for up to 910 s; at most 10000 plain HTTP connections |
 | reliable tracks | at most 512 open per room; QUIC clients must allow the server 1024 concurrent unidirectional streams |
 | sessions | 200 live sessions per account, 10000 connections per server (both configurable) |
 | room name | up to 100 characters; `""` means unnamed |
