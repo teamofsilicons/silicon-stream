@@ -123,7 +123,7 @@ impl Organizations {
         let mut base = url::Url::parse(origin)?;
         base.path_segments_mut()
             .map_err(|()| anyhow::anyhow!("Invalid Organizations origin"))?
-            .extend(["integrations", app]);
+            .extend(["v1", "integrations", app]);
         Ok(Self {
             base,
             http: reqwest::Client::builder()

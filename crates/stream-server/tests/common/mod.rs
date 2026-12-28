@@ -819,7 +819,7 @@ impl TestServer {
 
     pub async fn ws_hello(&self, token: &str, path_room: Uuid, hello_room: Uuid) -> WsPeer {
         let url = format!(
-            "ws://{}/rooms/{path_room}/ws",
+            "ws://{}/v1/rooms/{path_room}/ws",
             self.base.trim_start_matches("http://")
         );
         let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();

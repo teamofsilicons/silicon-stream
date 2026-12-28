@@ -924,7 +924,7 @@ async fn hello_timeout() {
     assert!(is_kicked(&msg, KickReason::ProtocolError), "{msg:?}");
     // WebSocket: connected, silent.
     let url = format!(
-        "ws://{}/rooms/{room}/ws",
+        "ws://{}/v1/rooms/{room}/ws",
         t.base.trim_start_matches("http://")
     );
     let (ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
@@ -1155,7 +1155,7 @@ async fn a_hello_still_verifying_at_shutdown_gets_server_shutdown() {
     let (mut send, mut recv) = conn.open_bi().await.unwrap();
     write_control(&mut send, &hello).await.unwrap();
     let url = format!(
-        "ws://{}/rooms/{room}/ws",
+        "ws://{}/v1/rooms/{room}/ws",
         t.base.trim_start_matches("http://")
     );
     let (ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();

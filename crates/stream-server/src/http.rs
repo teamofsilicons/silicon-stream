@@ -26,9 +26,9 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
-use serde_json::Value;
 use futures::StreamExt;
 use serde::Deserialize;
+use serde_json::Value;
 use silicon_stream_proto::{
     AccountRef, AccountSelector, ApiError, ApiErrorBody, Meta, Mode, ProtoError, Room, RoomList,
     RoomLive, Rule, RuleSpec, SendReceipt, codes, validate_content_type, validate_room_name,
@@ -148,7 +148,10 @@ pub fn router(hub: Arc<Hub>) -> Router {
                 response
             },
         ))
-        .layer(axum::middleware::from_fn_with_state(hub.clone(), count_requests))
+        .layer(axum::middleware::from_fn_with_state(
+            hub.clone(),
+            count_requests,
+        ))
         .layer(cors())
         // Failures are logged where they happen (e.g. Accounts unreachable), not again here.
         .layer(
@@ -164,9 +167,16 @@ async fn health(State(hub): Shared) -> Json<Value> {
 
 async fn count_requests(State(hub): Shared, request: Request, next: Next) -> Response {
     let raw_path = request.uri().path().to_owned();
-    let path = request.extensions().get::<MatchedPath>().map(|route| route.as_str().to_owned()).unwrap_or_else(|| "<unmatched>".to_owned());
+    let path = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|route| route.as_str().to_owned())
+        .unwrap_or_else(|| "<unmatched>".to_owned());
     let response = next.run(request).await;
-    if !matches!(raw_path.as_str(), "/health" | "/healthz" | "/readyz" | "/health/live" | "/health/ready") {
+    if !matches!(
+        raw_path.as_str(),
+        "/health" | "/healthz" | "/readyz" | "/health/live" | "/health/ready"
+    ) {
         hub.health.record(&path);
     }
     response
