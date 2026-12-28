@@ -643,10 +643,7 @@ mod tests {
         );
         assert_eq!(own.stream_url, "https://stream.example");
         // Proofs and tokens travel there: never over plain http to another machine.
-        for bad in [
-            "http://contacts.example",
-            "https://u:p@contacts.example",
-        ] {
+        for bad in ["http://contacts.example", "https://u:p@contacts.example"] {
             let c = Config {
                 dev: true,
                 contacts_backend_url: bad.into(),
