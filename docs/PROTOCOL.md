@@ -153,7 +153,7 @@ Base URL: the API URL (default `https://backend.stream.teamofsilicons.com`). JSO
 
 | method & path | who | request | success |
 |---|---|---|---|
-| `GET /healthz` | anyone | | `200`, text `ok` |
+| `GET /healthz`, `GET /health` | anyone | | `200`, text `ok` |
 | `GET /v1/meta` | anyone | | `200` [Meta](#meta) |
 | `GET /v1/me` | signed in | | `200` [AccountRef](#me) |
 | `POST /v1/rooms` | signed in | [CreateRoom](#create-a-room) | `201` [Room](#room) |

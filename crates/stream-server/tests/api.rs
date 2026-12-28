@@ -21,8 +21,10 @@ fn code(v: &Value) -> &str {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn healthz_meta_and_me() {
     let t = TestServer::start().await;
-    let (status, body) = t.api(Method::GET, "/healthz", None, None).await;
-    assert_eq!((status, body), (StatusCode::OK, Value::String("ok".into())));
+    for path in ["/healthz", "/health"] {
+        let (status, body) = t.api(Method::GET, path, None, None).await;
+        assert_eq!((status, body), (StatusCode::OK, Value::String("ok".into())), "{path}");
+    }
 
     let (status, body) = t.api(Method::GET, "/v1/meta", None, None).await;
     assert_eq!(status, StatusCode::OK);

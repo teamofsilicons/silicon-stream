@@ -323,7 +323,7 @@ rather than `404` or an empty list.
 
 | Method & path | Who | Does |
 |---|---|---|
-| `GET /healthz` | anyone | `ok`: the program runs |
+| `GET /healthz`, `GET /health` | anyone | `ok`: the program runs |
 | `GET /readyz` | anyone | `200 ready`, or `503` while the copy is stopping or Postgres does not answer |
 | `GET /v1/meta` | anyone | `{app_id:"stream", version, quic:{host,port,alpn,enabled}, ws_path, accounts_url, limits}` |
 | `GET /v1/me` | signed in | `{uuid,id,kind}` from the token |
