@@ -41,7 +41,7 @@ Shared rules for all crates:
 
 Key dependencies: `quinn` 0.11 (rustls 0.23, aws-lc-rs provider, post-quantum X25519MLKEM768 first), `rcgen` (dev self-signed certs),
 `axum` 0.8 (with `ws`) served by `hyper` 1 (HTTP/1.1, for its timeouts), `tower-http` (CORS,
-body limits), `tokio`, `bytes`, `serde`/`serde_json`, `silicon-accounts-client` 0.10, `uuid` (v4/v7), `clap` 4, `reqwest` 0.13 (rustls),
+body limits), `tokio`, `bytes`, `serde`/`serde_json`, `silicon-accounts-client` 0.11, `uuid` (v4/v7), `clap` 4, `reqwest` 0.13 (rustls),
 `tokio-tungstenite` (tests / CLI not required), `time`.
 
 ---
@@ -165,9 +165,15 @@ never suspended. Pausing only the program is covered.
   that issuer: it is a name (`https://accounts.teamofsilicons.com` in production), never built from
   the address Accounts is called at. Pattern to copy:
   `crates/calc-api/src/accounts.rs` in Silicon Calc.
-- The server also asks Accounts whether the token is still active, once per token, and
-  remembers a yes for 30 s. Live sessions are checked every 60 s beside their frame loop, so a
-  slow answer never holds up frames; only a refusal ends a session, not an outage.
+- The server also asks Accounts whether the token is still active, once per token. That is
+  `TokenChecker` of `silicon_accounts_client`, one for the whole process: it keeps a connection
+  open on which Accounts tells it about sign-outs, and uses an answer until the token expires or
+  its account signs out. While that connection is down, an answer is used for at most 3 minutes.
+  It verifies the token too, with signing keys it reads itself from Accounts'
+  `/.well-known/jwks.json`.
+- Live sessions are checked every 60 s beside their frame loop, so a slow answer never holds up
+  frames. The check costs Accounts nothing while its sign-outs arrive. Only a refusal ends a
+  session, not an outage.
 - Claims used: `sub` (uuid), `id` (c:/si: id at issue), `kind`, `exp`.
 - Long sessions: access tokens last ≤ 30 minutes. A live session must send `reauth` with a
   fresh token of the **same `sub`** before its current token's `exp`. The server ends the session at expiry with reason `token_expired`.
@@ -439,7 +445,7 @@ points.
 - The server verifies tokens with `silicon_accounts_client::verify_access_token`: audience
   `silicon-stream`, and `iss` the issuer Accounts publishes, which it puts into the key set.
 - The CLI sends keyed refresh (`grant_type=refresh_token` with an `Idempotency-Key`) and
-  public-client revoke directly with reqwest. `silicon-accounts-client` 0.10.0 has
+  public-client revoke directly with reqwest. `silicon-accounts-client` 0.11 has
   `refresh_app_public_client_with_key`, but its revoke only accepts Accounts' own client ids.
   Responses still parse into the crate's types. Switch once a release has both. Verified
   against a real local Accounts stack, including concurrent refreshes and revocation on logout.

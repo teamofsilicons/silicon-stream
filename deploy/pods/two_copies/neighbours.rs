@@ -204,7 +204,8 @@ fn accounts(inner: Arc<Inner>) -> Router {
                 return refuse(StatusCode::UNAUTHORIZED, "invalid_client");
             }
             let who = form.get("token").and_then(|t| subject(t));
-            Json(json!({"active": who.is_some(), "sub": who.map(|u| u.uuid), "client_id": "silicon-stream", "token_type": "access_token"}))
+            let exp = time::OffsetDateTime::now_utc().unix_timestamp() + 1800;
+            Json(json!({"active": who.is_some(), "sub": who.map(|u| u.uuid), "client_id": "silicon-stream", "token_type": "access_token", "exp": exp}))
                 .into_response()
         },
     );

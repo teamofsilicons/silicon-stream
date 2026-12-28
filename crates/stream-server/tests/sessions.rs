@@ -542,10 +542,11 @@ async fn reauth_ping_and_token_expiry() {
     );
 
     // A token that expires: kicked after exp + grace, unless reauthed.
-    let short = t.accounts.mint(&CAROL, "silicon-stream", 1, ISSUER, "k1");
+    // (`exp` is in whole seconds, so this one is good for between one and two.)
+    let short = t.accounts.mint(&CAROL, "silicon-stream", 2, ISSUER, "k1");
     let mut carol = t.quic_hello(&short, room, true).await;
     carol.welcome();
-    let renewed = t.accounts.mint(&MALLORY, "silicon-stream", 1, ISSUER, "k1");
+    let renewed = t.accounts.mint(&MALLORY, "silicon-stream", 2, ISSUER, "k1");
     let mut mallory = t.quic_hello(&renewed, room, true).await;
     mallory.welcome();
     mallory

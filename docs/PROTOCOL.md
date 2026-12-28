@@ -65,10 +65,12 @@ Accounts access token** for the app `silicon-stream`: an EdDSA (Ed25519) JWT wit
 lasting at most 30 minutes. The server verifies it locally against
 the issuer and keys named in `{accounts_url}/.well-known/openid-configuration`, and uses the claims
 `sub` (account uuid), `id`, `kind` and `exp`. It also asks Accounts whether the token is still active (app-token introspection:
-active access token, matching client and subject) and remembers a yes for 30 s, so a token
-revoked early can still work for that long. A live session is checked again every 60 s and is
-`kicked` `unauthorized` once Accounts refuses its token, at most 90 s after it was revoked. When
-Accounts cannot be asked, the session goes on until its token expires.
+active access token, matching client and subject), once per token. From then on Accounts tells the
+server when somebody signs out, normally within a second. While that news cannot arrive, the server
+uses an answer for at most 3 minutes, so a token revoked early can still work for that long. A live
+session is checked again every 60 s and is `kicked` `unauthorized` once its token was revoked:
+normally about a minute later at most, and 4 minutes later at most. When Accounts cannot be asked,
+the session goes on until its token expires.
 
 How to get one (see the Silicon Accounts documentation for the calls):
 

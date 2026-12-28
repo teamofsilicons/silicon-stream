@@ -23,7 +23,7 @@ authors = ["Team of Silicons"]
 #   rustls' `prefer-post-quantum` its first key exchange is X25519MLKEM768 (ring has none), and
 #   X25519 stays the fallback. A client sends a key for both, so an older server costs no extra
 #   round trip. crates/stream-client/tests/loopback.rs and crates/stream-server/tests/sessions.rs
-#   check it on real connections.
+#   check it on real connections, crates/stream-server/src/accounts.rs the one to Accounts.
 # - The Rust package (`silicon-stream`, what apps depend on) takes reqwest with
 #   `rustls-no-provider` and hands it a preconfigured `rustls::ClientConfig`
 #   (`tls_backend_preconfigured`). It installs no process default provider (that is the host
@@ -78,8 +78,7 @@ rustls-platform-verifier = "0.7.1"
 secrecy = "0.10.3"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
-# 0.10.0, which is not on crates.io yet.
-silicon-accounts-client = { git = "https://github.com/teamofsilicons/silicon-accounts", rev = "595da90ad98bf89e1e59ab2104083524ed0bb684" }
+silicon-accounts-client = "0.11"
 silicon-ting-client = "0.4.0"
 # Postgres (the server only). The ring feature, so it brings no third TLS provider; sqlx names
 # the provider itself and reads the trusted certificates of the system.

@@ -14,10 +14,9 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use futures::StreamExt;
 use lru::LruCache;
-use sha2::{Digest, Sha256};
 use silicon_accounts_client::{
-    AccountSummary, AccountsClient, Error as AccountsError, Jwks, TokenError, VerifyOptions,
-    verify_access_token,
+    AccountSummary, AccountsClient, Error as AccountsError, Jwks, TokenChecker,
+    TokenCheckerOptions, TokenError, VerifyOptions, verify_access_token,
 };
 use silicon_stream_proto::AccountUuid as Uuid;
 use silicon_stream_proto::{ACCOUNT_CACHE_TTL, AccountKind, AccountRef, AccountSelector};
@@ -94,17 +93,6 @@ struct Cached {
     expires: Instant,
 }
 
-/// How the last question to Accounts about one token went.
-#[derive(Default)]
-enum Asked {
-    #[default]
-    Never,
-    /// Active, as of when it was asked.
-    Confirmed(Instant),
-    /// Refused or unanswered, and when that was known.
-    Failed(Instant, AuthError),
-}
-
 /// The Silicon Accounts side of the server.
 pub struct Accounts {
     client: AccountsClient,
@@ -116,10 +104,9 @@ pub struct Accounts {
     fetching: tokio::sync::Mutex<()>,
     by_uuid: Mutex<LruCache<Uuid, Cached>>,
     by_id: Mutex<LruCache<String, (Uuid, Instant)>>,
-    /// By the token's SHA-256, never the token. The inner lock is held while asking, so one
-    /// token is asked about once however many sessions and requests present it.
-    asked: Mutex<LruCache<[u8; 32], Arc<tokio::sync::Mutex<Asked>>>>,
-    confirmed_for: Duration,
+    /// Whether people are still signed in. One for the whole process: it asks Accounts once per
+    /// token, and Accounts tells it about sign-outs. `None` without the app's secret.
+    checker: Option<TokenChecker>,
 }
 
 impl Accounts {
@@ -135,6 +122,14 @@ impl Accounts {
             .max_retries(1)
             .build()
             .map_err(|e| anyhow::anyhow!("SILICON_ACCOUNTS_BACKEND_URL: {e}"))?;
+        let app_id = config.accounts_app_id.trim().to_owned();
+        let checker = config.accounts_app_secret.as_ref().map(|secret| {
+            let options = TokenCheckerOptions {
+                remember_for: config.remember_tokens_for,
+                ..TokenCheckerOptions::default()
+            };
+            TokenChecker::with_options(client.clone(), &app_id, secret.expose(), options)
+        });
         let capacity = NonZeroUsize::new(CACHE_CAPACITY).unwrap_or(NonZeroUsize::MIN);
         Ok(Self {
             client,
@@ -143,22 +138,21 @@ impl Accounts {
                 .connect_timeout(Duration::from_secs(3))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
-            app_id: config.accounts_app_id.trim().to_owned(),
+            app_id,
             secret: config.accounts_app_secret.clone(),
             refetch_interval: config.jwks_refetch_interval,
             jwks: RwLock::new(KeySet::default()),
             fetching: tokio::sync::Mutex::new(()),
             by_uuid: Mutex::new(LruCache::new(capacity)),
             by_id: Mutex::new(LruCache::new(capacity)),
-            asked: Mutex::new(LruCache::new(capacity)),
-            confirmed_for: config.authority_interval / 2,
+            checker,
         })
     }
 
     /// Verifies an access token: EdDSA signature by a JWKS key, `exp`/`nbf`, `aud` = the app
     /// id and `iss` = the issuer Accounts publishes. An unknown key triggers one JWKS refetch
     /// (at most every 30 s, `jwks_refetch_interval`), which is how key rotation shows up.
-    /// Accounts must also have confirmed the token within half the `authority_interval` (30 s).
+    /// The person must also still be signed in, which the shared [`TokenChecker`] knows.
     pub async fn verify(&self, token: &str) -> Result<Identity, AuthError> {
         let token = token.trim();
         if token.is_empty() {
@@ -207,32 +201,12 @@ impl Accounts {
         })
     }
 
-    /// Makes sure Accounts confirmed the token recently, asking when it has not.
+    /// Makes sure the person is still signed in.
     async fn confirm(&self, token: &str, sub: &str) -> Result<(), AuthError> {
-        let arrived = Instant::now();
-        let last = lock(&self.asked)
-            .get_or_insert(Sha256::digest(token.as_bytes()).into(), Arc::default)
-            .clone();
-        let mut last = last.lock().await;
-        match &*last {
-            Asked::Confirmed(at) if at.elapsed() < self.confirmed_for => return Ok(()),
-            // Whoever asked while this call waited got this answer; it holds for both.
-            Asked::Failed(at, e) if *at >= arrived => return Err(e.clone()),
-            _ => {}
-        }
-        let asking = Instant::now();
-        let answer = self.ask(token, sub).await;
-        *last = match &answer {
-            Ok(()) => Asked::Confirmed(asking),
-            Err(e) => Asked::Failed(Instant::now(), e.clone()),
-        };
-        answer
-    }
-
-    async fn ask(&self, token: &str, sub: &str) -> Result<(), AuthError> {
-        let live = self
-            .app()?
-            .introspect(token)
+        let checker = self.checker.as_ref().ok_or(AuthError::Unavailable)?;
+        // An error never says that the token is bad.
+        let live = checker
+            .check(token)
             .await
             .map_err(|_| AuthError::Unavailable)?;
         if !live.active
@@ -518,5 +492,41 @@ fn token_error(e: &AccountsError) -> AuthError {
             format!("The access token could not be checked: {other}"),
             "Pass a Silicon Accounts access token for the app `silicon-stream`.",
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The connection on which Accounts tells about sign-outs stays open for long, so it must not
+    /// be readable later either.
+    #[tokio::test]
+    async fn sign_outs_arrive_over_a_post_quantum_connection() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = Config {
+            accounts_backend_url: format!("https://{}", listener.local_addr().unwrap()),
+            accounts_app_secret: Some(AppSecret::new("sa_app_test_secret")),
+            ..Config::default()
+        };
+        let accounts = Accounts::new(&config).unwrap();
+        // Not a token, so nothing but the sign-outs is asked for.
+        let answer = accounts.checker.as_ref().unwrap().check("x").await.unwrap();
+        assert!(!answer.active);
+        let offered = tokio::task::spawn_blocking(move || {
+            let (mut connection, _) = listener.accept().unwrap();
+            let mut acceptor = rustls::server::Acceptor::default();
+            loop {
+                acceptor.read_tls(&mut connection).unwrap();
+                if let Some(accepted) = acceptor.accept().map_err(|(e, _)| e).unwrap() {
+                    return accepted.client_hello().named_groups().unwrap().to_vec();
+                }
+            }
+        });
+        let offered = tokio::time::timeout(Duration::from_secs(5), offered).await;
+        assert_eq!(
+            offered.unwrap().unwrap()[0],
+            rustls::NamedGroup::X25519MLKEM768
+        );
     }
 }
