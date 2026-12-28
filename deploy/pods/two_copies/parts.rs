@@ -72,7 +72,7 @@ pub async fn saved() {
     let token = world.neighbours.token(&ALICE);
     for door in world.doors() {
         let me = world
-            .call(door, Method::GET, "/me", Some(&token), None)
+            .call(door, Method::GET, "/v1/me", Some(&token), None)
             .await;
         assert_eq!((me.status, me.json()["id"].as_str()), (200, Some(ALICE.id)));
     }
@@ -87,9 +87,9 @@ pub async fn saved() {
         let body =
             json!({"name": format!("room {i}"), "join": {"mode": "only", "accounts": [BOB.id]}});
         let made = world
-            .ask_as(&ALICE, one, Method::POST, "/rooms", Some(body), 201)
+            .ask_as(&ALICE, one, Method::POST, "/v1/rooms", Some(body), 201)
             .await;
-        let path = format!("/rooms/{}", id_of(&made));
+        let path = format!("/v1/rooms/{}", id_of(&made));
         assert_eq!(
             settings(world.ask_as(&BOB, two, Method::GET, &path, None, 200).await),
             settings(made)
@@ -125,7 +125,7 @@ pub async fn saved() {
     }
     for door in world.doors() {
         let list = world
-            .ask_as(&ALICE, door, Method::GET, "/rooms", None, 200)
+            .ask_as(&ALICE, door, Method::GET, "/v1/rooms", None, 200)
             .await;
         assert_eq!(
             list["rooms"].as_array().map(Vec::len),
@@ -178,7 +178,7 @@ impl World {
         self.call(
             door,
             Method::POST,
-            "/rooms",
+            "/v1/rooms",
             Some(&token),
             Some(&json!({})),
         )
@@ -238,7 +238,7 @@ pub async fn move_data() {
     world.start_all(&[]).await;
     for door in world.doors() {
         for old in &rooms {
-            let path = format!("/rooms/{}", id_of(old));
+            let path = format!("/v1/rooms/{}", id_of(old));
             let now = world
                 .ask_as(&ALICE, door, Method::GET, &path, None, 200)
                 .await;
@@ -272,14 +272,14 @@ pub async fn move_data() {
     let (code, out) = world.run(&move_data).await;
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("1 new, 1 updated, 29 already here"), "{out}");
-    let path = format!("/rooms/{}", id(6));
+    let path = format!("/v1/rooms/{}", id(6));
     let now = world
         .ask_as(&BOB, copies[1], Method::GET, &path, None, 200)
         .await;
     assert_eq!(now["name"], "changed there");
 
     // Changed here through a copy: from now on the file must not win.
-    let path = format!("/rooms/{}", id(7));
+    let path = format!("/v1/rooms/{}", id(7));
     world
         .ask_as(
             &ALICE,
@@ -290,7 +290,7 @@ pub async fn move_data() {
             200,
         )
         .await;
-    let path = format!("/rooms/{}", id(8));
+    let path = format!("/v1/rooms/{}", id(8));
     world
         .ask_as(&ALICE, copies[0], Method::DELETE, &path, None, 204)
         .await;
@@ -300,7 +300,7 @@ pub async fn move_data() {
         out.contains(&id(7).to_string()) && out.contains(&id(8).to_string()),
         "it has to name both rooms:\n{out}"
     );
-    let path = format!("/rooms/{}", id(7));
+    let path = format!("/v1/rooms/{}", id(7));
     let now = world
         .ask_as(&BOB, copies[1], Method::GET, &path, None, 200)
         .await;
@@ -410,7 +410,7 @@ async fn listeners(world: &World, room: Uuid, expected: usize) {
                 &ALICE,
                 world.pair()[1],
                 Method::GET,
-                &format!("/rooms/{room}"),
+                &format!("/v1/rooms/{room}"),
                 None,
                 200,
             )
@@ -432,7 +432,7 @@ async fn listeners(world: &World, room: Uuid, expected: usize) {
 async fn thrown_out(world: &World, room: Uuid, home: Door, mut viewers: Vec<Person>) {
     let [first, last] = world.pair();
     let other = if home == first { last } else { first };
-    let path = format!("/rooms/{room}");
+    let path = format!("/v1/rooms/{room}");
     let rule = json!({"join": {"mode": "only", "accounts": [CAROL.id]}});
     world
         .ask_as(&ALICE, other, Method::PATCH, &path, Some(rule), 200)
@@ -587,10 +587,10 @@ impl Requests {
             }
         };
         while !self.stop.load(Ordering::SeqCst) {
-            ask(Method::GET, "/me".into(), None, 200).await;
+            ask(Method::GET, "/v1/me".into(), None, 200).await;
             let Some(room) = ask(
                 Method::POST,
-                "/rooms".into(),
+                "/v1/rooms".into(),
                 Some(json!({"name": "short"})),
                 201,
             )
@@ -598,7 +598,7 @@ impl Requests {
             else {
                 continue;
             };
-            let path = format!("/rooms/{}", id_of(&room));
+            let path = format!("/v1/rooms/{}", id_of(&room));
             ask(Method::GET, path.clone(), None, 200).await;
             ask(
                 Method::PATCH,
@@ -607,7 +607,7 @@ impl Requests {
                 200,
             )
             .await;
-            ask(Method::GET, "/rooms".into(), None, 200).await;
+            ask(Method::GET, "/v1/rooms".into(), None, 200).await;
             ask(Method::DELETE, path, None, 204).await;
         }
     }
@@ -615,7 +615,7 @@ impl Requests {
     /// People who still arrive at the stopping copy, until it is gone.
     async fn straight_at(&self, world: &World, door: Door, room: Uuid) {
         let token = world.neighbours.token(&BOB);
-        for path in ["/me".to_owned(), format!("/rooms/{room}")]
+        for path in ["/v1/me".to_owned(), format!("/v1/rooms/{room}")]
             .iter()
             .cycle()
         {
@@ -804,7 +804,7 @@ async fn slow_request(world: &World, copy: u8) {
     let body = r#"{"name": "sent slowly"}"#;
     let token = world.neighbours.token(&MALLORY);
     let head = format!(
-        "POST /rooms HTTP/1.1\r\nhost: {address}\r\nauthorization: Bearer {token}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        "POST /v1/rooms HTTP/1.1\r\nhost: {address}\r\nauthorization: Bearer {token}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
         body.len()
     );
     line.write_all(head.as_bytes()).await.expect("writing");
@@ -1084,7 +1084,7 @@ impl Person {
 
 /// A room as its owner sees it, without what changes by itself.
 async fn seen_by_alice(world: &World, room: Uuid) -> Value {
-    let path = format!("/rooms/{room}");
+    let path = format!("/v1/rooms/{room}");
     let door = world.pair()[0];
     settings(
         world
@@ -1104,7 +1104,7 @@ pub async fn restart(way: Way) {
     for i in 0..20 {
         let body = json!({"name": format!("made up {i} 🦀"), "join": {"mode": "only", "accounts": [BOB.id]}});
         let made = world
-            .ask_as(&ALICE, door, Method::POST, "/rooms", Some(body), 201)
+            .ask_as(&ALICE, door, Method::POST, "/v1/rooms", Some(body), 201)
             .await;
         rooms.push(id_of(&made));
     }
@@ -1162,7 +1162,7 @@ pub async fn restart(way: Way) {
             assert_eq!(&after, before, "a room after {how}");
         }
         let list = world
-            .ask_as(&ALICE, door, Method::GET, "/rooms", None, 200)
+            .ask_as(&ALICE, door, Method::GET, "/v1/rooms", None, 200)
             .await;
         assert_eq!(list["rooms"].as_array().map(Vec::len), Some(rooms.len()));
 
@@ -1392,14 +1392,14 @@ pub async fn inner() {
         format!("{} {} {now}", ids[1], ids[0]),
     ];
     let token = world.neighbours.token(&ALICE);
-    let path = format!("/rooms/{room}");
+    let path = format!("/v1/rooms/{room}");
     for door in world.doors() {
         for header in &headers {
             for token in [Some(&token), None] {
                 for (method, path) in [
                     (Method::GET, &path),
                     (Method::DELETE, &path),
-                    (Method::GET, &"/me".to_owned()),
+                    (Method::GET, &"/v1/me".to_owned()),
                 ] {
                     let mut request = world
                         .http
@@ -1495,7 +1495,7 @@ async fn inner_quic(world: &World, ids: &[String]) {
 async fn upgrade(room: Uuid, door: Door, header: &str) -> Result<(), u16> {
     use tokio_tungstenite::tungstenite::{Error, client::IntoClientRequest};
 
-    let mut request = format!("{}/rooms/{room}/ws", door.ws())
+    let mut request = format!("{}/v1/rooms/{room}/ws", door.ws())
         .into_client_request()
         .expect("a request");
     let value = header.parse().expect("a header");

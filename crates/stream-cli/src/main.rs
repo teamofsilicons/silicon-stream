@@ -189,7 +189,7 @@ Examples:
 
 Over QUIC (the default) the command joins without receiving, opens the track, sends, then closes the
 track and leaves once reliable frames are delivered to the server. --via http sends each frame with
-POST /rooms/ROOM/send instead. The sign-in is renewed while sending, so a stream of frames (--lines,
+POST /v1/rooms/ROOM/send instead. The sign-in is renewed while sending, so a stream of frames (--lines,
 --chunk) can run for days. When Silicon Stream restarts or the connection is lost, such a stream over QUIC
 says so on stderr and joins again by itself. Frames that were still on their way then are lost, because
 nothing is ever sent twice; the rest of the input waits and is sent afterwards. It gives up after 5 minutes
@@ -371,7 +371,7 @@ enum ModeArg {
 enum ViaArg {
     /// A send-only QUIC session
     Quic,
-    /// One POST /rooms/ROOM/send per frame
+    /// One POST /v1/rooms/ROOM/send per frame
     Http,
 }
 

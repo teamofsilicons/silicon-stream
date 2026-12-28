@@ -33,7 +33,7 @@ async function tokenCall(form: Record<string, string>, headers: Record<string, s
   const env = serverEnv();
   let response: Response;
   try {
-    response = await fetch(`${env.accountsBackendUrl}/oauth/token`, {
+    response = await fetch(`${env.accountsBackendUrl}/v1/oauth/token`, {
       method: "POST",
       headers: { ...headers, Authorization: basicAuth(env), "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
       body: new URLSearchParams(form).toString(),
@@ -116,7 +116,7 @@ export function signInEnded(result: Extract<TokenResult, { ok: false }>): boolea
 export async function revokeSession(session: Pick<StoredSession, "rt">, headers: Record<string, string>): Promise<boolean> {
   const env = serverEnv();
   try {
-    const response = await fetch(`${env.accountsBackendUrl}/oauth/revoke`, {
+    const response = await fetch(`${env.accountsBackendUrl}/v1/oauth/revoke`, {
       method: "POST",
       headers: { ...headers, Authorization: basicAuth(env), "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
       body: new URLSearchParams({ token: session.rt }).toString(),

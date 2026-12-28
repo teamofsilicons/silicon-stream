@@ -37,16 +37,16 @@ impl Drop for FakeTing {
 impl FakeTing {
     async fn start() -> Self {
         let data = Arc::new(Mutex::new(StateData::default()));
-        let app = Router::new().route("/apps/silicon-stream/types", get(|State(data): State<Arc<Mutex<StateData>>>| async move {
+        let app = Router::new().route("/v1/apps/silicon-stream/types", get(|State(data): State<Arc<Mutex<StateData>>>| async move {
             Json(json!({"items":data.lock().unwrap().types}))
         }).post(|State(data): State<Arc<Mutex<StateData>>>, h: HeaderMap, Json(body): Json<Value>| async move {
             assert_eq!(h["authorization"], "Bearer sap_test_types.manage");
             assert_eq!(body["schema"]["additionalProperties"], false);
             data.lock().unwrap().types.push(body.clone()); Json(body)
-        })).route("/subscriptions", post(|State(data): State<Arc<Mutex<StateData>>>, h: HeaderMap, Json(body): Json<Value>| async move {
+        })).route("/v1/subscriptions", post(|State(data): State<Arc<Mutex<StateData>>>, h: HeaderMap, Json(body): Json<Value>| async move {
             assert_eq!(h["authorization"], "Bearer sap_test_subscriptions.register");
             data.lock().unwrap().subscriptions.push(body.clone()); Json(json!({"id":"sub_test","app_id":body["app_id"],"for":body["for"]}))
-        })).route("/tings", post(|State(data): State<Arc<Mutex<StateData>>>, h: HeaderMap, Json(body): Json<Value>| async move {
+        })).route("/v1/tings", post(|State(data): State<Arc<Mutex<StateData>>>, h: HeaderMap, Json(body): Json<Value>| async move {
             assert_eq!(h["authorization"], "Bearer sap_test_tings.send");
             let mut data = data.lock().unwrap(); data.sends.push(body.clone());
             if body["session_id"] == "recv_gone" || body["session_id"] == "recv_wrong_account" {
@@ -77,7 +77,7 @@ fn request(recipient: &str) -> Value {
 async fn send(s: &TestServer, room: Uuid, body: Value) -> (StatusCode, Value) {
     s.api(
         reqwest::Method::POST,
-        &format!("/rooms/{room}/invitations"),
+        &format!("/v1/rooms/{room}/invitations"),
         Some(&s.token(&ALICE)),
         Some(body),
     )
@@ -102,7 +102,7 @@ async fn invitations_preserve_exact_targets_attribution_and_retry_identity() {
     let request: silicon_stream::InviteRequest = serde_json::from_value(req.clone()).unwrap();
     let first = client.invite(room.id, &request).await.unwrap();
     s.patch(
-        &format!("/rooms/{}", room.id),
+        &format!("/v1/rooms/{}", room.id),
         &ALICE,
         json!({"name":"renamed"}),
     )
@@ -139,7 +139,7 @@ async fn access_and_source_session_are_checked_before_publishing() {
     let room = s
         .create_room(&ALICE, json!({"join":{"mode":"only","accounts":[BOB.id]}}))
         .await;
-    let path = format!("/rooms/{}/invitations", room.id);
+    let path = format!("/v1/rooms/{}/invitations", room.id);
     for (who, status) in [
         (&BOB, StatusCode::FORBIDDEN),
         (&MALLORY, StatusCode::NOT_FOUND),
@@ -245,7 +245,7 @@ async fn uncertain_answer_is_retried_with_original_bytes_and_revocation_blocks_n
     assert_eq!(send(&s, room.id, req).await.0, StatusCode::OK);
     assert_eq!(ting.data.lock().unwrap().accepted.len(), 1);
     s.patch(
-        &format!("/rooms/{}", room.id),
+        &format!("/v1/rooms/{}", room.id),
         &ALICE,
         json!({"join":{"mode":"only","accounts":[]}}),
     )
@@ -265,7 +265,7 @@ async fn recipient_enable_uses_only_callers_delegated_token_and_disabled_is_expl
     assert_eq!(
         s.api(
             reqwest::Method::POST,
-            "/notifications/enable",
+            "/v1/notifications/enable",
             Some(&token),
             Some(json!({"for":ALICE.id}))
         )
@@ -282,14 +282,14 @@ async fn recipient_enable_uses_only_callers_delegated_token_and_disabled_is_expl
     assert_eq!(proofs[0]["scopes"], json!(["subscriptions.register"]));
     let disabled = TestServer::start().await;
     assert_eq!(
-        disabled.get("/notifications", &BOB).await.1["enabled"],
+        disabled.get("/v1/notifications", &BOB).await.1["enabled"],
         false
     );
     assert_eq!(
         disabled
             .api(
                 reqwest::Method::POST,
-                "/notifications/enable",
+                "/v1/notifications/enable",
                 Some(&disabled.token(&BOB)),
                 None
             )
@@ -313,11 +313,11 @@ async fn team_invitations_use_current_roster_policy_and_per_account_retry_keys()
         "members":members.iter().map(|id|json!({"uuid":id,"effective_admin":*id==ALICE.uuid,"settings":if *id==MALLORY.uuid {&blocked} else {&settings},"removed_at":null})).collect::<Vec<_>>()});
     let app = Router::new()
         .route(
-            "/integrations/silicon-stream/me",
+            "/v1/integrations/silicon-stream/me",
             get(|| async move { Json(context) }),
         )
         .route(
-            "/integrations/silicon-stream/orgs/studio",
+            "/v1/integrations/silicon-stream/orgs/studio",
             get(|| async move { Json(roster) }),
         );
     let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

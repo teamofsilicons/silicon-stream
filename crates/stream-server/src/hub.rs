@@ -40,7 +40,7 @@ pub struct Hub {
     /// The other copies, and what all copies share in Postgres. `None` in development mode
     /// without a database: rooms live in memory.
     pub cluster: Option<Arc<Cluster>>,
-    /// `GET /meta`.
+    /// `GET /v1/meta`.
     pub meta: Meta,
     /// Cancelled when the server starts shutting down.
     pub shutdown: CancellationToken,

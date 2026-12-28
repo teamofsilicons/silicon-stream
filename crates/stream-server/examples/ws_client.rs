@@ -7,7 +7,7 @@
 //!     [--count N] [--no-receive] [--stay]
 //! ```
 //!
-//! It joins ROOM over `ws://…/rooms/{room}/ws` and prints one JSON line per event on
+//! It joins ROOM over `ws://…/v1/rooms/{room}/ws` and prints one JSON line per event on
 //! stdout: every server control message as received, and `{"t":"frame",…}` for frames. With
 //! `--send TRACK` it opens that track and sends each stdin line as one frame; at the end of
 //! stdin it closes the track and leaves (`--stay` keeps listening). `--count N` leaves after

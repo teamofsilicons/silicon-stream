@@ -113,11 +113,11 @@ pub struct Config {
     #[arg(long, env = "STREAM_QUIC_ADDR", default_value = silicon_stream_proto::DEFAULT_QUIC_ADDR)]
     pub quic_addr: SocketAddr,
 
-    /// QUIC host advertised in `GET /meta` (also the TLS server name clients use).
+    /// QUIC host advertised in `GET /v1/meta` (also the TLS server name clients use).
     #[arg(long, env = "STREAM_PUBLIC_QUIC_HOST", default_value = DEFAULT_PUBLIC_QUIC_HOST)]
     pub public_quic_host: String,
 
-    /// QUIC port advertised in `GET /meta` (default: the bound port).
+    /// QUIC port advertised in `GET /v1/meta` (default: the bound port).
     #[arg(long, env = "STREAM_PUBLIC_QUIC_PORT")]
     pub public_quic_port: Option<u16>,
 
@@ -500,7 +500,7 @@ impl Config {
         self.accounts_backend_url.trim().trim_end_matches('/')
     }
 
-    /// The limits advertised in `GET /meta`.
+    /// The limits advertised in `GET /v1/meta`.
     pub fn limits(&self) -> ServerLimits {
         ServerLimits {
             max_frame_bytes: self.max_frame_bytes,

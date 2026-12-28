@@ -31,21 +31,21 @@ try {
       return result;
     }
     const contract=await request('/openapi.json',{bearer:null});
-    expect(contract.paths['/rooms/{room}/ws'].get && contract.paths['/contacts'].post,'public contract');
-    expect((await request('/me')).id===account,'unexpected identity');
-    await request('/me',{bearer:null,status:401});
+    expect(contract.paths['/v1/rooms/{room}/ws'].get && contract.paths['/v1/contacts'].post,'public contract');
+    expect((await request('/v1/me')).id===account,'unexpected identity');
+    await request('/v1/me',{bearer:null,status:401});
     checks.public_contract_and_bearer=true;
-    const orgs=await request('/organizations');
+    const orgs=await request('/v1/organizations');
     expect(Array.isArray(orgs.organizations),'organization authority');
     checks.organization_memberships=orgs.organizations.length;
-    await request('/rooms',{method:'POST',status:403,body:{organization:{id:'interface-check-'+crypto.randomUUID(),teams:{}}}});
+    await request('/v1/rooms',{method:'POST',status:403,body:{organization:{id:'interface-check-'+crypto.randomUUID(),teams:{}}}});
     checks.unauthorized_organization_creation_denied=true;
-    const peer=await request('/people/resolve?id=c%3Asaket&contacts=true');
+    const peer=await request('/v1/people/resolve?id=c%3Asaket&contacts=true');
     expect(peer.kind==='carbon' && !!peer.name,'resolve Carbon');
-    const silicon=await request('/people/resolve?id=si%3Asaket-agents');
+    const silicon=await request('/v1/people/resolve?id=si%3Asaket-agents');
     expect(silicon.kind==='silicon','resolve Silicon');
     checks.carbon_and_silicon_profiles=true;
-    const book='/contacts/'+encodeURIComponent(peer.uuid);
+    const book='/v1/contacts/'+encodeURIComponent(peer.uuid);
     const existing=await fetch(api+book,{credentials:'omit',headers:{Authorization:'Bearer '+token}});
     let room, ws, createdContact=false;
     const marker='Stream '+crypto.randomUUID().slice(0,8);
@@ -53,18 +53,18 @@ try {
       if(existing.status===404){
         const initial=await existing.json();
         expect(initial.error?.code==='contact_not_found','unexpected Contacts absence');
-        const saved=await request('/contacts',{method:'POST',body:{id:peer.uuid,name:marker,trust:219}});
+        const saved=await request('/v1/contacts',{method:'POST',body:{id:peer.uuid,name:marker,trust:219}});
         createdContact=true;
         expect(saved.trust===219 && saved.name===marker,'save contact');
-        const matches=await request('/people?q=strema&contacts=true&saved_only=true');
+        const matches=await request('/v1/people?q=strema&contacts=true&saved_only=true');
         expect(matches.items.some(p=>p.uuid===peer.uuid && p.name===marker && p.trust===219),'fuzzy saved trust/name');
-        const view=await request('/people/resolve?id='+encodeURIComponent(peer.id)+'&contacts=true');
+        const view=await request('/v1/people/resolve?id='+encodeURIComponent(peer.id)+'&contacts=true');
         expect(view.name===marker && view.pfp_url===peer.pfp_url,'saved profile');
         checks.save_and_resolve_fuzzy_contact=true;
       } else { expect(existing.ok,'contact lookup failed');checks.save_and_resolve_fuzzy_contact='existing contact preserved'; }
-      room=await request('/rooms',{method:'POST',body:{name:marker},status:201});
-      const path='/rooms/'+room.id;
-      expect((await request('/rooms?include=shared')).rooms.some(r=>r.id===room.id),'list private room');
+      room=await request('/v1/rooms',{method:'POST',body:{name:marker},status:201});
+      const path='/v1/rooms/'+room.id;
+      expect((await request('/v1/rooms?include=shared')).rooms.some(r=>r.id===room.id),'list private room');
       expect((await request(path,{method:'PATCH',body:{name:marker+' edited'}})).name.endsWith(' edited'),'room settings');
       expect(Array.isArray((await request(path)).live.members),'read detail');
       ws=new WebSocket(api.replace('https:', 'wss:')+path+'/ws');
@@ -86,8 +86,8 @@ try {
       const bytes=await frame; expect(new TextDecoder().decode(bytes.slice(9))===marker,'live frame bytes');
       const renewed=waitFor(d=>d.t==='reauthed');ws.send(JSON.stringify({t:'reauth',token}));await renewed;
       checks.room_crud_http_to_websocket_and_reauth=true;
-      const enabled=await request('/notifications',{bearer:null});expect(enabled.enabled,'Ting discovery');
-      await request('/notifications/enable',{method:'POST'});
+      const enabled=await request('/v1/notifications',{bearer:null});expect(enabled.enabled,'Ting discovery');
+      await request('/v1/notifications/enable',{method:'POST'});
       const invite={request_id:crypto.randomUUID(),recipient:account,message:'Stream Interface delivery verification'};
       const first=await request(path+'/invitations',{method:'POST',body:invite});
       const retry=await request(path+'/invitations',{method:'POST',body:invite});
@@ -96,7 +96,7 @@ try {
     } finally {
       ws?.close();
       try {
-        if(room){await request('/rooms/'+room.id,{method:'DELETE',status:204});await request('/rooms/'+room.id,{status:404});checks.room_cleanup=true;}
+        if(room){await request('/v1/rooms/'+room.id,{method:'DELETE',status:204});await request('/v1/rooms/'+room.id,{status:404});checks.room_cleanup=true;}
       } finally {
         if(createdContact && (await request(book)).name===marker){await request(book,{method:'DELETE',status:204});await request(book,{status:404});checks.contact_cleanup=true;}
       }

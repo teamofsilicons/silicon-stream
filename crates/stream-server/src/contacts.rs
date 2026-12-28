@@ -40,9 +40,9 @@ pub struct Contacts {
 
 pub fn routes() -> Router<Arc<Hub>> {
     Router::new()
-        .route("/contacts", get(list).post(save))
-        .route("/contacts/{uuid}", get(detail).delete(remove))
-        .route("/contacts/photos/{photo}", get(photo))
+        .route("/v1/contacts", get(list).post(save))
+        .route("/v1/contacts/{uuid}", get(detail).delete(remove))
+        .route("/v1/contacts/photos/{photo}", get(photo))
 }
 
 pub(crate) fn unavailable() -> Failure {
@@ -151,7 +151,7 @@ impl Contacts {
     ) -> Result<Bytes> {
         let mut req = self
             .http
-            .request(method, format!("{}/{path}", self.origin))
+            .request(method, format!("{}/v1/{path}", self.origin))
             .header(header::AUTHORIZATION, format!("Proof {}", proof.expose()))
             .query(query);
         if let Some(body) = body {

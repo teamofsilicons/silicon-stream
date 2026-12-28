@@ -186,7 +186,7 @@ impl Fake {
             accounts_url: "http://127.0.0.1:9".into(),
             limits: ServerLimits::default(),
         };
-        let app = Router::new().route("/meta", get(move || async move { axum::Json(meta) }));
+        let app = Router::new().route("/v1/meta", get(move || async move { axum::Json(meta) }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let http: SocketAddr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });

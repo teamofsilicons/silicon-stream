@@ -18,7 +18,7 @@ use std::time::Duration;
 
 async fn server() -> (String, tokio::task::JoinHandle<()>) {
     let count = Arc::new(AtomicUsize::new(0));
-    let app = Router::new().route("/ws", get(|State(count): State<Arc<AtomicUsize>>, ws: WebSocketUpgrade| async move {
+    let app = Router::new().route("/v1/ws", get(|State(count): State<Arc<AtomicUsize>>, ws: WebSocketUpgrade| async move {
         ws.on_upgrade(move |mut socket| async move {
             let id = format!("recv_{}",count.fetch_add(1,Ordering::SeqCst));
             socket.send(Message::Text(json!({"op":"ready","session_id":id,"receiver_id":id,"protocol":"v1"}).to_string().into())).await.unwrap();

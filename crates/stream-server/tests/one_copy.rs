@@ -135,7 +135,7 @@ async fn a_running_request_is_finished_before_it_stops() {
     let address = t.base.trim_start_matches("http://").to_owned();
     let body = br#"{"name":"finished in time"}"#;
     let head = format!(
-        "POST /rooms HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        "POST /v1/rooms HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
         t.token(&ALICE),
         body.len()
     );
@@ -226,7 +226,7 @@ async fn a_room_can_be_joined_again_within_ten_seconds_after_a_kill() {
     world.database.end().await;
 }
 
-/// What programs that are installed today read from `/meta`: they know no `enabled`.
+/// What programs that are installed today read from `/v1/meta`: they know no `enabled`.
 #[derive(serde::Deserialize)]
 struct MetaToday {
     app_id: String,
@@ -245,12 +245,12 @@ struct QuicToday {
 }
 
 async fn meta(t: &TestServer) -> (MetaToday, Meta) {
-    let (status, body) = t.api(Method::GET, "/meta", None, None).await;
+    let (status, body) = t.api(Method::GET, "/v1/meta", None, None).await;
     assert_eq!(status, StatusCode::OK);
     let today: MetaToday = serde_json::from_value(body.clone()).unwrap();
     assert_eq!(today.app_id, "silicon-stream");
     assert_eq!(today.version, silicon_stream_server::VERSION);
-    assert_eq!(today.ws_path, "/rooms/{room}/ws");
+    assert_eq!(today.ws_path, "/v1/rooms/{room}/ws");
     assert_eq!(today.accounts_url, t.accounts.url);
     assert_eq!(today.limits.max_frame_bytes, 1024 * 1024);
     assert_eq!(today.quic.alpn, "silicon-stream/1");

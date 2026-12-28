@@ -337,7 +337,7 @@ async fn live_patch_kicks_and_revokes() {
         )
         .await
         .id;
-    let path = format!("/rooms/{room}");
+    let path = format!("/v1/rooms/{room}");
     let mut alice = t.quic(&ALICE, room).await;
     let mut bob = t.quic(&BOB, room).await;
     let mut carol = t.quic(&CAROL, room).await;
@@ -460,7 +460,7 @@ async fn delete_kicks_everyone() {
     let (status, _) = t
         .api(
             reqwest::Method::DELETE,
-            &format!("/rooms/{room}"),
+            &format!("/v1/rooms/{room}"),
             Some(&t.token(&ALICE)),
             None,
         )

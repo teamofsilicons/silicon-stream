@@ -154,7 +154,7 @@ impl FakeAccounts {
             jwks_delay_ms: std::sync::atomic::AtomicU64::new(0),
         });
         let app = Router::new()
-            .route("/oauth/introspect", axum::routing::post(|axum::extract::State(state): axum::extract::State<Arc<FakeState>>, headers: HeaderMap, axum::Form(body): axum::Form<std::collections::HashMap<String,String>>| async move {
+            .route("/v1/oauth/introspect", axum::routing::post(|axum::extract::State(state): axum::extract::State<Arc<FakeState>>, headers: HeaderMap, axum::Form(body): axum::Form<std::collections::HashMap<String,String>>| async move {
                 assert!(app_auth_ok(&headers));
                 state.introspections.fetch_add(1, Ordering::SeqCst);
                 if state.introspection_down.load(Ordering::SeqCst) { return Err(StatusCode::SERVICE_UNAVAILABLE); }
@@ -164,7 +164,7 @@ impl FakeAccounts {
                     .and_then(|p| serde_json::from_slice(&p).ok()).unwrap_or(Value::Null);
                 Ok(Json(json!({"active": claims["sub"].is_string(), "sub":claims["sub"], "client_id":claims["aud"], "token_type":"access_token"})))
             }))
-            .route("/proofs/{kind}", axum::routing::post(|State(s): State<Arc<FakeState>>, headers: HeaderMap, Path(kind): Path<String>, Json(body): Json<Value>| async move {
+            .route("/v1/proofs/{kind}", axum::routing::post(|State(s): State<Arc<FakeState>>, headers: HeaderMap, Path(kind): Path<String>, Json(body): Json<Value>| async move {
                 assert!(app_auth_ok(&headers));
                 assert!(headers.contains_key("idempotency-key"));
                 if body["receiving_app"] == "silicon-contacts" {
@@ -189,7 +189,7 @@ impl FakeAccounts {
                     Json(json!({
                         "issuer": ISSUER,
                         "authorization_endpoint": format!("{ISSUER}/authorize"),
-                        "token_endpoint": format!("{me}/oauth/token"),
+                        "token_endpoint": format!("{me}/v1/oauth/token"),
                         "jwks_uri": jwks_uri.unwrap_or_else(|| format!("{me}/keys.json")),
                     }))
                 }),
@@ -205,13 +205,13 @@ impl FakeAccounts {
                 }),
             )
             .route(
-                "/accounts/by-id/{id}",
+                "/v1/accounts/by-id/{id}",
                 get(|headers: HeaderMap, Path(id): Path<String>| async move {
                     account_answer(&headers, USERS.iter().copied().find(|u| u.id == id))
                 }),
             )
             .route(
-                "/accounts/{uuid}",
+                "/v1/accounts/{uuid}",
                 get(|headers: HeaderMap, Path(raw): Path<String>| async move {
                     let uuid = Uuid::try_parse(&raw).ok();
                     account_answer(
@@ -220,7 +220,7 @@ impl FakeAccounts {
                     )
                 }),
             )
-            .route("/apps/silicon-stream/users", get(|headers: HeaderMap| async move {
+            .route("/v1/apps/silicon-stream/users", get(|headers: HeaderMap| async move {
                 assert!(app_auth_ok(&headers)); Json(json!({"items":[]}))
             }))
             .with_state(state.clone());
@@ -695,7 +695,7 @@ impl TestServer {
         let (status, value) = self
             .api(
                 reqwest::Method::POST,
-                "/rooms",
+                "/v1/rooms",
                 Some(&self.token(owner)),
                 Some(body),
             )
@@ -704,7 +704,7 @@ impl TestServer {
         serde_json::from_value(value).unwrap()
     }
 
-    /// `POST /rooms/{room}/send` with a raw body.
+    /// `POST /v1/rooms/{room}/send` with a raw body.
     pub async fn http_send(
         &self,
         user: &User,
@@ -715,7 +715,7 @@ impl TestServer {
     ) -> (StatusCode, Value) {
         let mut req = self
             .http
-            .post(format!("{}/rooms/{room}/send?{query}", self.base))
+            .post(format!("{}/v1/rooms/{room}/send?{query}", self.base))
             .bearer_auth(self.token(user))
             .body(body);
         if let Some(ct) = content_type {

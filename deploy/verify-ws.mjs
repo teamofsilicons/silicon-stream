@@ -3,7 +3,7 @@
 //   node deploy/verify-ws.mjs ROOM_ID [API_URL] < token
 //
 // Reads an access token for app `silicon-stream` on stdin (never from argv), joins ROOM_ID over
-// wss://…/rooms/{room}/ws, opens a reliable track "ws-check", sends one frame, waits until
+// wss://…/v1/rooms/{room}/ws, opens a reliable track "ws-check", sends one frame, waits until
 // another member's frame arrives on any track (or 20 s pass) and prints a JSON summary. It never
 // prints the token.
 const [room, api = "https://backend.stream.teamofsilicons.com"] = process.argv.slice(2);
@@ -11,7 +11,7 @@ if (!room) { console.error("usage: node deploy/verify-ws.mjs ROOM_ID [API_URL] <
 let token = "";
 for await (const chunk of process.stdin) token += chunk;
 token = token.trim();
-const url = `${api.replace(/^http/, "ws").replace(/\/$/, "")}/rooms/${room}/ws`;
+const url = `${api.replace(/^http/, "ws").replace(/\/$/, "")}/v1/rooms/${room}/ws`;
 const ws = new WebSocket(url);
 ws.binaryType = "arraybuffer";
 const result = { url, welcome: false, track_opened: false, sent: false, received: [], closed: null };

@@ -14,7 +14,7 @@ The CLI, the Rust package, the website and any app or Interface with a Stream ac
 - **Live sessions:** over QUIC (Rust) or WebSocket (browsers), described in
   [docs/PROTOCOL.md](../../docs/PROTOCOL.md).
 
-The running server also serves these three at `/openapi.json`, `/interface.md` and `/protocol.md`.
+The running server also serves these three at `/openapi.json`, `/v1/interface.md` and `/v1/protocol.md`.
 
 ## How it works
 

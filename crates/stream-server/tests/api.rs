@@ -24,25 +24,25 @@ async fn healthz_meta_and_me() {
     let (status, body) = t.api(Method::GET, "/healthz", None, None).await;
     assert_eq!((status, body), (StatusCode::OK, Value::String("ok".into())));
 
-    let (status, body) = t.api(Method::GET, "/meta", None, None).await;
+    let (status, body) = t.api(Method::GET, "/v1/meta", None, None).await;
     assert_eq!(status, StatusCode::OK);
     let meta: Meta = serde_json::from_value(body).unwrap();
     assert_eq!(meta.app_id, "silicon-stream");
     assert_eq!(meta.quic.port, t.quic.port());
     assert_eq!(meta.quic.host, "localhost");
     assert_eq!(meta.quic.alpn, "silicon-stream/1");
-    assert_eq!(meta.ws_path, "/rooms/{room}/ws");
+    assert_eq!(meta.ws_path, "/v1/rooms/{room}/ws");
     assert_eq!(meta.accounts_url, t.accounts.url);
     assert_eq!(meta.limits.max_frame_bytes, 1024 * 1024);
 
-    let (status, body) = t.get("/me", &ALICE).await;
+    let (status, body) = t.get("/v1/me", &ALICE).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body,
         json!({"uuid": ALICE.uuid, "id": "si:alice", "kind": "silicon"})
     );
 
-    let (status, body) = t.get("/nothing", &ALICE).await;
+    let (status, body) = t.get("/v2/nothing", &ALICE).await;
     assert_eq!((status, code(&body)), (StatusCode::NOT_FOUND, "not_found"));
     t.stop().await;
 }
@@ -77,7 +77,7 @@ async fn bad_tokens_are_401() {
         ("unknown key", Some(t.accounts.foreign_token(&BOB))),
     ];
     for (what, token) in cases {
-        let (status, body) = t.api(Method::GET, "/me", token.as_deref(), None).await;
+        let (status, body) = t.api(Method::GET, "/v1/me", token.as_deref(), None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{what}: {body}");
         assert_eq!(code(&body), "unauthorized", "{what}");
         assert!(
@@ -88,7 +88,7 @@ async fn bad_tokens_are_401() {
     }
     // Basic auth is not a bearer token.
     let resp = reqwest::Client::new()
-        .get(format!("{}/rooms", t.base))
+        .get(format!("{}/v1/rooms", t.base))
         .header("authorization", "Basic YTpi")
         .send()
         .await
@@ -136,20 +136,20 @@ async fn rooms_crud_rules_and_privacy() {
     );
     assert_eq!(demo.send.accounts()[0].id, "si:mallory");
 
-    let (status, body) = t.get("/rooms", &ALICE).await;
+    let (status, body) = t.get("/v1/rooms", &ALICE).await;
     assert_eq!(status, StatusCode::OK);
     let list: RoomList = serde_json::from_value(body).unwrap();
     assert_eq!(
         list.rooms.iter().map(|r| r.id).collect::<Vec<_>>(),
         [private.id, demo.id]
     );
-    let (_, body) = t.get("/rooms", &BOB).await;
+    let (_, body) = t.get("/v1/rooms", &BOB).await;
     assert_eq!(body, json!({"rooms": []}));
 
     // A room you may not join is exactly like one that does not exist.
-    let (status, hidden) = t.get(&format!("/rooms/{}", private.id), &BOB).await;
-    let (status2, missing) = t.get(&format!("/rooms/{}", Uuid::now_v7()), &BOB).await;
-    let (status3, _) = t.get("/rooms/not-a-uuid", &BOB).await;
+    let (status, hidden) = t.get(&format!("/v1/rooms/{}", private.id), &BOB).await;
+    let (status2, missing) = t.get(&format!("/v1/rooms/{}", Uuid::now_v7()), &BOB).await;
+    let (status3, _) = t.get("/v1/rooms/not-a-uuid", &BOB).await;
     assert_eq!(
         (status, status2, status3),
         (
@@ -161,7 +161,7 @@ async fn rooms_crud_rules_and_privacy() {
     assert_eq!(hidden, missing);
     assert_eq!(code(&hidden), "not_found");
 
-    let (status, body) = t.get(&format!("/rooms/{}", demo.id), &BOB).await;
+    let (status, body) = t.get(&format!("/v1/rooms/{}", demo.id), &BOB).await;
     assert_eq!(status, StatusCode::OK);
     let full: Room = serde_json::from_value(body).unwrap();
     assert_eq!(
@@ -173,7 +173,7 @@ async fn rooms_crud_rules_and_privacy() {
     );
 
     // Only the owner changes a room; others who may join get 403, the rest 404.
-    let path = format!("/rooms/{}", demo.id);
+    let path = format!("/v1/rooms/{}", demo.id);
     let (status, body) = t.patch(&path, &BOB, json!({"name": "mine"})).await;
     assert_eq!((status, code(&body)), (StatusCode::FORBIDDEN, "forbidden"));
     let (status, _) = t.patch(&path, &CAROL, json!({"name": "mine"})).await;
@@ -259,7 +259,7 @@ async fn rooms_crud_rules_and_privacy() {
         (StatusCode::BAD_REQUEST, "too_many_accounts")
     );
     let resp = reqwest::Client::new()
-        .post(format!("{}/rooms", t.base))
+        .post(format!("{}/v1/rooms", t.base))
         .bearer_auth(t.token(&ALICE))
         .body("{not json")
         .send()
@@ -291,7 +291,7 @@ async fn rooms_per_owner_limit() {
     let (status, body) = t
         .api(
             Method::POST,
-            "/rooms",
+            "/v1/rooms",
             Some(&t.token(&ALICE)),
             Some(json!({})),
         )
@@ -324,7 +324,7 @@ async fn rooms_survive_a_restart() {
     let (status, _) = t
         .api(
             Method::DELETE,
-            &format!("/rooms/{}", doomed.id),
+            &format!("/v1/rooms/{}", doomed.id),
             Some(&t.token(&BOB)),
             None,
         )
@@ -345,13 +345,13 @@ async fn rooms_survive_a_restart() {
     );
 
     let t = database.copy(&accounts, |_| {}).await;
-    let (_, body) = t.get(&format!("/rooms/{}", a.id), &BOB).await;
+    let (_, body) = t.get(&format!("/v1/rooms/{}", a.id), &BOB).await;
     let again: Room = serde_json::from_value(body).unwrap();
     assert_eq!(again.name, "kept");
     assert_eq!(again.join, a.join);
     assert_eq!(again.created_at, a.created_at);
     assert_eq!(again.owner, a.owner);
-    let (_, body) = t.get("/rooms", &BOB).await;
+    let (_, body) = t.get("/v1/rooms", &BOB).await;
     let list: RoomList = serde_json::from_value(body).unwrap();
     assert_eq!(list.rooms.iter().map(|r| r.id).collect::<Vec<_>>(), [b.id]);
     t.stop().await;
@@ -359,7 +359,7 @@ async fn rooms_survive_a_restart() {
 }
 
 /// The real binary in dev mode, with Silicon Accounts unreachable: it starts, serves
-/// /healthz and /meta, and stops cleanly on SIGTERM.
+/// /healthz and /v1/meta, and stops cleanly on SIGTERM.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn binary_starts_in_dev_mode_and_stops_on_sigterm() {
@@ -379,7 +379,7 @@ async fn binary_starts_in_dev_mode_and_stops_on_sigterm() {
         assert_eq!(resp.text().await.unwrap(), answer, "{path}");
     }
     let meta: Meta = http
-        .get(format!("{base}/meta"))
+        .get(format!("{base}/v1/meta"))
         .send()
         .await
         .unwrap()
@@ -395,7 +395,7 @@ async fn binary_starts_in_dev_mode_and_stops_on_sigterm() {
     );
     // Accounts is unreachable: signed-in calls say so with 503.
     let resp = http
-        .get(format!("{base}/me"))
+        .get(format!("{base}/v1/me"))
         .bearer_auth("eyJhbGciOiJFZERTQSIsImtpZCI6ImsxIn0.e30.c2ln")
         .send()
         .await
@@ -435,7 +435,7 @@ async fn binary_with_postgres_stops_on_sigterm() {
         .unwrap();
     assert_eq!(ready.status().as_u16(), 200);
     let created = http
-        .post(format!("{}/rooms", program.base))
+        .post(format!("{}/v1/rooms", program.base))
         .bearer_auth(accounts.token(&ALICE))
         .json(&json!({"name": "kept"}))
         .send()
@@ -458,7 +458,7 @@ async fn signing_keys_are_never_read_over_plain_http_from_another_machine() {
     let t = TestServer::start().await;
     t.accounts
         .set_jwks_uri("http://accounts.example/.well-known/jwks.json");
-    let (status, body) = t.get("/me", &ALICE).await;
+    let (status, body) = t.get("/v1/me", &ALICE).await;
     assert_eq!(
         (status, code(&body)),
         (StatusCode::SERVICE_UNAVAILABLE, "accounts_unavailable")
@@ -470,13 +470,13 @@ async fn signing_keys_are_never_read_over_plain_http_from_another_machine() {
 async fn jwks_rotation_refetches_at_most_once_per_interval() {
     // Default interval (30 s): right after a fetch, a new key is not picked up yet.
     let t = TestServer::start().await;
-    assert_eq!(t.get("/me", &ALICE).await.0, StatusCode::OK);
+    assert_eq!(t.get("/v1/me", &ALICE).await.0, StatusCode::OK);
     assert_eq!(t.accounts.jwks_fetches(), 1);
-    assert_eq!(t.get("/me", &BOB).await.0, StatusCode::OK);
+    assert_eq!(t.get("/v1/me", &BOB).await.0, StatusCode::OK);
     assert_eq!(t.accounts.jwks_fetches(), 1, "the key set is cached");
     t.accounts.add_key("k3", 3);
     let rotated = t.accounts.mint_key(&ALICE, 3, "k3");
-    let (status, _) = t.api(Method::GET, "/me", Some(&rotated), None).await;
+    let (status, _) = t.api(Method::GET, "/v1/me", Some(&rotated), None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(
         t.accounts.jwks_fetches(),
@@ -487,19 +487,19 @@ async fn jwks_rotation_refetches_at_most_once_per_interval() {
 
     // Once the interval has passed, an unknown key triggers exactly one refetch.
     let t = TestServer::start_with(|c| c.jwks_refetch_interval = Duration::from_millis(100)).await;
-    assert_eq!(t.get("/me", &ALICE).await.0, StatusCode::OK);
+    assert_eq!(t.get("/v1/me", &ALICE).await.0, StatusCode::OK);
     t.accounts.add_key("k3", 3);
     tokio::time::sleep(Duration::from_millis(150)).await;
     let rotated = t.accounts.mint_key(&ALICE, 3, "k3");
-    let (status, body) = t.api(Method::GET, "/me", Some(&rotated), None).await;
+    let (status, body) = t.api(Method::GET, "/v1/me", Some(&rotated), None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(t.accounts.jwks_fetches(), 2);
-    let (status, _) = t.api(Method::GET, "/me", Some(&rotated), None).await;
+    let (status, _) = t.api(Method::GET, "/v1/me", Some(&rotated), None).await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) = t
         .api(
             Method::GET,
-            "/me",
+            "/v1/me",
             Some(&t.accounts.foreign_token(&BOB)),
             None,
         )
@@ -514,7 +514,7 @@ async fn cors_lets_any_origin_call_with_a_bearer_token() {
     let t = TestServer::start().await;
     let http = reqwest::Client::new();
     let preflight = http
-        .request(Method::OPTIONS, format!("{}/rooms/x", t.base))
+        .request(Method::OPTIONS, format!("{}/v1/rooms/x", t.base))
         .header("origin", "https://app.example")
         .header("access-control-request-method", "PATCH")
         .header(
@@ -543,7 +543,7 @@ async fn cors_lets_any_origin_call_with_a_bearer_token() {
     assert!(h.get("access-control-allow-credentials").is_none());
     // Real requests (errors too) carry the origin header.
     let resp = http
-        .get(format!("{}/me", t.base))
+        .get(format!("{}/v1/me", t.base))
         .header("origin", "https://app.example")
         .send()
         .await
@@ -565,7 +565,7 @@ async fn unknown_account_hints_fit_ids_and_uuids() {
     let (status, body) = t
         .api(
             Method::POST,
-            "/rooms",
+            "/v1/rooms",
             Some(&t.token(&ALICE)),
             Some(rule(json!(["si:nobody"]))),
         )
@@ -579,7 +579,7 @@ async fn unknown_account_hints_fit_ids_and_uuids() {
     let (_, body) = t
         .api(
             Method::POST,
-            "/rooms",
+            "/v1/rooms",
             Some(&t.token(&ALICE)),
             Some(rule(json!([Uuid::from_u128(42).to_string()]))),
         )
@@ -593,7 +593,7 @@ async fn documented_method_and_body_size_errors() {
     let t = TestServer::start().await;
     // PROTOCOL.md §11: an unsupported method is 405 invalid_request.
     let (status, body) = t
-        .api(Method::PUT, "/rooms", Some(&t.token(&ALICE)), None)
+        .api(Method::PUT, "/v1/rooms", Some(&t.token(&ALICE)), None)
         .await;
     assert_eq!(
         (status, code(&body)),
@@ -603,7 +603,7 @@ async fn documented_method_and_body_size_errors() {
     let (status, body) = t
         .api(
             Method::POST,
-            "/rooms",
+            "/v1/rooms",
             Some(&t.token(&ALICE)),
             Some(json!({"name": "x".repeat(300 * 1024)})),
         )
@@ -621,8 +621,8 @@ async fn an_answer_before_the_body_was_read_says_that_the_connection_ends() {
     let t = TestServer::start().await;
     let room = t.create_room(&ALICE, json!({})).await.id;
     let (create, send) = (
-        format!("{}/rooms", t.base),
-        format!("{}/rooms/{room}/send?track=x", t.base),
+        format!("{}/v1/rooms", t.base),
+        format!("{}/v1/rooms/{room}/send?track=x", t.base),
     );
     let ask = async |url: &str, token: &str, body: String| {
         let request = t.http.post(url).bearer_auth(token);
@@ -649,7 +649,7 @@ async fn an_answer_before_the_body_was_read_says_that_the_connection_ends() {
 async fn missing_app_credentials_fail_closed() {
     let t = TestServer::start_with(|c| c.accounts_app_secret = None).await;
     let (status, body) = t
-        .api(Method::GET, "/me", Some(&t.token(&ALICE)), None)
+        .api(Method::GET, "/v1/me", Some(&t.token(&ALICE)), None)
         .await;
     assert_eq!(
         (status, code(&body)),
@@ -673,7 +673,7 @@ async fn a_create_in_flight_at_shutdown_is_saved_or_refused() {
     t.create_room(&ALICE, json!({})).await;
     let body = br#"{"name":"late"}"#;
     let head = format!(
-        "POST /rooms HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        "POST /v1/rooms HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
         t.token(&ALICE),
         body.len()
     );
@@ -774,9 +774,9 @@ async fn slow_request_bodies_are_answered_408() {
     let token = t.token(&ALICE);
     let requests = [
         // No token: answered before the body is read.
-        ("POST /rooms HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n".to_owned(), "401", "unauthorized", false),
-        (format!("POST /rooms HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n"), "408", "invalid_request", true),
-        (format!("POST /rooms/{}/send?track=feed HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {token}\r\nContent-Length: 1000\r\n\r\n", room.id), "408", "invalid_request", true),
+        ("POST /v1/rooms HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n".to_owned(), "401", "unauthorized", false),
+        (format!("POST /v1/rooms HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n"), "408", "invalid_request", true),
+        (format!("POST /v1/rooms/{}/send?track=feed HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {token}\r\nContent-Length: 1000\r\n\r\n", room.id), "408", "invalid_request", true),
     ];
     for (head, status, code, waits) in requests {
         let mut tcp = raw_http(&t).await;
@@ -868,7 +868,7 @@ async fn room_calls_during_shutdown_answer_503_not_404() {
     let room = t.create_room(&ALICE, json!({})).await;
     let body = br#"{"name":"renamed"}"#;
     let head = format!(
-        "PATCH /rooms/{} HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        "PATCH /v1/rooms/{} HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
         room.id,
         t.token(&ALICE),
         body.len()
