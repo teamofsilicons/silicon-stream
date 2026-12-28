@@ -645,7 +645,6 @@ mod tests {
         // Proofs and tokens travel there: never over plain http to another machine.
         for bad in [
             "http://contacts.example",
-            "https://contacts.example",
             "https://u:p@contacts.example",
         ] {
             let c = Config {
