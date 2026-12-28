@@ -290,7 +290,7 @@ fn http_client(
     connect_timeout: Duration,
     roots: Option<&[CertificateDer<'static>]>,
 ) -> Result<reqwest::Client> {
-    // Our own rustls config (ring): reqwest is built with `rustls-no-provider`, so it must
+    // Our own rustls config: reqwest is built with `rustls-no-provider`, so it must
     // never pick a provider itself, and this package installs no process default.
     let tls = tls::https_client_config(roots)?;
     reqwest::Client::builder()
@@ -669,7 +669,7 @@ mod tests {
         }
     }
 
-    /// The package compiles only ring and hands reqwest its own TLS config: building a
+    /// The package hands reqwest its own TLS config: building a
     /// client must work with no process-default provider, and must not install one. (Run
     /// with `cargo test -p silicon-stream`, where reqwest has no provider at all, a
     /// regression to reqwest's own TLS setup panics here.)

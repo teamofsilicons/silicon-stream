@@ -32,7 +32,7 @@ lru.workspace = true
 quinn.workspace = true
 quinn-proto.workspace = true
 # HMAC: copies prove to each other that they are copies. Already in the tree (rustls, quinn).
-ring = "0.17.14"
+aws-lc-rs = { version = "1.13", default-features = false, features = ["aws-lc-sys"] }
 rcgen.workspace = true
 reqwest = { workspace = true, features = ["rustls", "query"] }
 rustls.workspace = true

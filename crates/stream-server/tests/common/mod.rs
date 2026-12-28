@@ -740,17 +740,24 @@ impl TestServer {
 
     /// A client that speaks this protocol.
     pub fn quic_client_config_for(&self, alpn: &[u8]) -> quinn::ClientConfig {
+        self.quic_client_config_with(rustls::crypto::aws_lc_rs::default_provider(), alpn)
+    }
+
+    /// The same with this cryptography.
+    pub fn quic_client_config_with(
+        &self,
+        provider: rustls::crypto::CryptoProvider,
+        alpn: &[u8],
+    ) -> quinn::ClientConfig {
         let mut roots = rustls::RootCertStore::empty();
         for cert in CertificateDer::pem_slice_iter(self.cert_pem.as_bytes()) {
             roots.add(cert.unwrap()).unwrap();
         }
-        let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
         tls.alpn_protocols = vec![alpn.to_vec()];
         let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
         quinn::ClientConfig::new(Arc::new(crypto))

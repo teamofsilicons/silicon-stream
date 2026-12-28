@@ -188,7 +188,7 @@ mod tests {
     #[test]
     fn every_copy_has_the_same_reset_key() {
         const SECRET: &str = "a-made-up-secret-for-these-tests-01";
-        let sign = |ids: &ConnectionIds| ring::hmac::sign(&ids.keys.reset, b"id");
+        let sign = |ids: &ConnectionIds| aws_lc_rs::hmac::sign(&ids.keys.reset, b"id");
         let (a, b) = (ids(SECRET, 1), ids(SECRET, 2));
         assert_eq!(sign(&a).as_ref(), sign(&b).as_ref());
         assert_ne!(a.mine, b.mine);

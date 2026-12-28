@@ -1,7 +1,7 @@
 //! TLS for the QUIC endpoint: PEM files, or a self-signed development certificate.
 //!
 //! Both ring and aws-lc-rs are compiled in (see the workspace manifest), so every rustls
-//! config here names the ring provider explicitly.
+//! config here names the aws-lc-rs provider explicitly.
 //!
 //! Certificates from files are reloaded while the server runs: [`CertStore::watch`] looks at
 //! the files' modification times every [`RELOAD_CHECK`] and swaps in the new pair once both
@@ -111,7 +111,7 @@ pub fn self_signed(public_host: &str) -> anyhow::Result<Identity> {
 
 /// Turns a chain and key into a [`CertifiedKey`], checking that they belong together.
 fn certified(identity: Identity) -> anyhow::Result<CertifiedKey> {
-    let provider = rustls::crypto::ring::default_provider();
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
     let certified = CertifiedKey::from_der(identity.chain, identity.key, &provider)
         .context("the TLS certificate and key do not match or are not supported")?;
     Ok(certified)
@@ -231,14 +231,14 @@ impl ResolvesServerCert for CertStore {
     }
 }
 
-/// The QUIC server config: TLS 1.3 with the ring provider and ALPN `silicon-stream/1` (and
+/// The QUIC server config: TLS 1.3 with the aws-lc-rs provider and ALPN `silicon-stream/1` (and
 /// [`COPY_ALPN`] when there are `copies`), with the certificate from `store`.
 pub fn quic_server_config(
     store: Arc<CertStore>,
     transport: quinn::TransportConfig,
     copies: bool,
 ) -> anyhow::Result<quinn::ServerConfig> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut tls = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .context("TLS 1.3 is not available")?

@@ -15,6 +15,8 @@ use axum::Router;
 use axum::routing::get;
 use bytes::Bytes;
 use quinn::rustls;
+use rustls::crypto::CryptoProvider;
+use rustls::crypto::aws_lc_rs::kx_group::{X25519, X25519MLKEM768};
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use silicon_stream::proto::{
     ALPN, ALPN_STR, ClientMsg, ServerMsg, UniHeader, WS_PATH, Welcome, decode_datagram,
@@ -147,10 +149,14 @@ struct Fake {
 
 impl Fake {
     async fn start() -> Self {
+        Self::start_with(rustls::crypto::aws_lc_rs::default_provider()).await
+    }
+
+    /// A peer that speaks QUIC with this cryptography.
+    async fn start_with(provider: CryptoProvider) -> Self {
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()));
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let mut tls = rustls::ServerConfig::builder_with_provider(provider)
+        let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()
             .with_no_client_auth()
@@ -1532,4 +1538,62 @@ async fn a_session_whose_events_are_discarded_lives_on_its_handle() {
     // 5000 MemberJoined, then Closed.
     let n = tokio::time::timeout(WAIT, drain).await.unwrap().unwrap();
     assert_eq!(n, 5001);
+}
+
+// ---- post-quantum keys -----------------------------------------------------------------
+
+/// Joins over QUIC with a peer that knows only one key exchange, so that is the one they use.
+#[tokio::test]
+async fn quic_uses_post_quantum_keys_and_an_older_server_still_works() {
+    for group in [X25519MLKEM768, X25519] {
+        let fake = Fake::start_with(CryptoProvider {
+            kx_groups: vec![group],
+            ..rustls::crypto::aws_lc_rs::default_provider()
+        })
+        .await;
+        fake.join().await;
+    }
+}
+
+/// The API over `https://`: the group both sides agreed on, without a second round trip.
+#[tokio::test]
+async fn https_prefers_post_quantum_keys_and_an_older_server_still_works() {
+    use std::io::{Read, Write};
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    for (groups, expected) in [
+        (vec![X25519MLKEM768, X25519], X25519MLKEM768),
+        (vec![X25519], X25519),
+    ] {
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()));
+        let tls = rustls::ServerConfig::builder_with_provider(Arc::new(CryptoProvider {
+            kx_groups: groups,
+            ..rustls::crypto::aws_lc_rs::default_provider()
+        }))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.cert.der().clone()], key)
+        .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut tcp, _) = listener.accept().unwrap();
+            let mut conn = rustls::ServerConnection::new(Arc::new(tls)).unwrap();
+            let mut stream = rustls::Stream::new(&mut conn, &mut tcp);
+            let mut request = [0; 1024];
+            assert!(stream.read(&mut request).unwrap() > 0);
+            let answer = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n";
+            stream.write_all(answer.as_bytes()).unwrap();
+            let group = conn.negotiated_key_exchange_group().unwrap().name();
+            (group, conn.handshake_kind())
+        });
+        let client = StreamClient::builder()
+            .api_url(format!("https://localhost:{port}"))
+            .ca_cert_pem(cert.cert.pem())
+            .build()
+            .unwrap();
+        client.meta().await.unwrap_err();
+        let agreed = (expected.name(), Some(rustls::HandshakeKind::Full));
+        assert_eq!(server.join().unwrap(), agreed);
+    }
 }

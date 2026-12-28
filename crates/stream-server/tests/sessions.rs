@@ -1454,3 +1454,85 @@ async fn uni_streams_read_at_once_per_session_are_capped() {
     );
     t.stop().await;
 }
+
+/// Notes which key exchange was finished: quinn does not say what both sides agreed on.
+mod noted {
+    use std::sync::Mutex;
+
+    use rustls::crypto::aws_lc_rs::kx_group;
+    use rustls::crypto::{ActiveKeyExchange, SharedSecret, SupportedKxGroup};
+    use rustls::{Error, NamedGroup};
+
+    pub static AGREED: Mutex<Option<NamedGroup>> = Mutex::new(None);
+    pub static BOTH: [&dyn SupportedKxGroup; 2] =
+        [&Noted(kx_group::X25519MLKEM768), &Noted(kx_group::X25519)];
+
+    #[derive(Debug)]
+    struct Noted(&'static dyn SupportedKxGroup);
+
+    impl SupportedKxGroup for Noted {
+        fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
+            Ok(Box::new(Started(self.0.start()?)))
+        }
+
+        fn name(&self) -> NamedGroup {
+            self.0.name()
+        }
+    }
+
+    struct Started(Box<dyn ActiveKeyExchange>);
+
+    impl ActiveKeyExchange for Started {
+        fn complete(self: Box<Self>, theirs: &[u8]) -> Result<SharedSecret, Error> {
+            *AGREED.lock().unwrap() = Some(self.0.group());
+            self.0.complete(theirs)
+        }
+
+        fn hybrid_component(&self) -> Option<(NamedGroup, &[u8])> {
+            self.0.hybrid_component()
+        }
+
+        fn complete_hybrid_component(
+            self: Box<Self>,
+            theirs: &[u8],
+        ) -> Result<SharedSecret, Error> {
+            *AGREED.lock().unwrap() = self.0.hybrid_component().map(|(group, _)| group);
+            self.0.complete_hybrid_component(theirs)
+        }
+
+        fn pub_key(&self) -> &[u8] {
+            self.0.pub_key()
+        }
+
+        fn group(&self) -> NamedGroup {
+            self.0.group()
+        }
+    }
+}
+
+/// The client sends a key for both, so the choice is the server's. A client that knows only X25519,
+/// like the command lines up to 0.2.0, still connects.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_server_prefers_post_quantum_keys() {
+    use rustls::NamedGroup::{X25519, X25519MLKEM768};
+    let t = TestServer::start().await;
+    for (groups, expected) in [
+        (&noted::BOTH[..], X25519MLKEM768),
+        (&noted::BOTH[1..], X25519),
+    ] {
+        let provider = rustls::crypto::CryptoProvider {
+            kx_groups: groups.to_vec(),
+            ..rustls::crypto::aws_lc_rs::default_provider()
+        };
+        let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        endpoint.set_default_client_config(
+            t.quic_client_config_with(provider, silicon_stream_proto::ALPN),
+        );
+        endpoint
+            .connect(t.quic, "localhost")
+            .unwrap()
+            .await
+            .unwrap();
+        assert_eq!(*noted::AGREED.lock().unwrap(), Some(expected));
+    }
+}

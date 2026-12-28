@@ -140,7 +140,7 @@ impl ServerCertVerifier for Pinned {
 
 /// How to connect to the copy with this certificate.
 fn client_config(config: &Config, fingerprint: [u8; 32]) -> anyhow::Result<quinn::ClientConfig> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let verifier = Pinned {
         fingerprint,
         algorithms: provider.signature_verification_algorithms,

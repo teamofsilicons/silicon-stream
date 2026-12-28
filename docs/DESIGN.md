@@ -34,9 +34,9 @@ Shared rules for all crates:
   low-requirements system that many apps will lean on.
 - Workspace-level `[workspace.dependencies]` hold every shared dependency version.
 
-Key dependencies: `quinn` 0.11 (rustls 0.23, ring provider), `rcgen` (dev self-signed certs),
+Key dependencies: `quinn` 0.11 (rustls 0.23, aws-lc-rs provider, post-quantum X25519MLKEM768 first), `rcgen` (dev self-signed certs),
 `axum` 0.8 (with `ws`) served by `hyper` 1 (HTTP/1.1, for its timeouts), `tower-http` (CORS,
-body limits), `tokio`, `bytes`, `serde`/`serde_json`, `silicon-accounts-client` 0.10, `uuid` (v4/v7), `clap` 4, `reqwest` 0.13 (rustls; ring only in the package),
+body limits), `tokio`, `bytes`, `serde`/`serde_json`, `silicon-accounts-client` 0.10, `uuid` (v4/v7), `clap` 4, `reqwest` 0.13 (rustls),
 `tokio-tungstenite` (tests / CLI not required), `time`.
 
 ---
@@ -504,8 +504,8 @@ points.
 - `open_track` and `send_http` take the content type as `impl Into<Option<&str>>`, so both
   `"text/plain"` and `None` work.
 - Each session uses its own quinn endpoint (one UDP socket per session).
-- The package compiles only the *ring* rustls provider: reqwest uses `rustls-no-provider` and
-  gets a preconfigured ring `rustls::ClientConfig` (platform verifier, plus the given CA
+- The package names the *aws-lc-rs* rustls provider itself: reqwest uses `rustls-no-provider` and
+  gets a preconfigured `rustls::ClientConfig` (platform verifier, plus the given CA
   certificates). It never installs a process-default provider.
 - There is no WebSocket transport in the package (it joins over QUIC). For trying WebSocket by
   hand there is `cargo run -p silicon-stream-server --example ws_client`.
