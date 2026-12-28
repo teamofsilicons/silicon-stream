@@ -2603,8 +2603,7 @@ dependencies = [
 
 [[package]]
 name = "silicon-accounts-client"
-version = "0.10.0"
-source = "git+https://github.com/teamofsilicons/silicon-accounts?rev=595da90ad98bf89e1e59ab2104083524ed0bb684#595da90ad98bf89e1e59ab2104083524ed0bb684"
+version = "0.11.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
