@@ -43,7 +43,7 @@ pub struct There {
 /// longer the home.
 pub async fn open(hub: Arc<Hub>, route: Route, hello: Hello) -> Option<There> {
     let cluster = hub.cluster.clone()?;
-    let path = format!("/rooms/{}/ws", hello.room);
+    let path = format!("/v1/rooms/{}/ws", hello.room);
     let mut request = format!("ws://{}{path}", route.peer.http)
         .into_client_request()
         .ok()?;

@@ -642,7 +642,7 @@ fn http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("can't set up HTTPS: {e}"))
 }
 
-/// `POST /oauth/token` (`grant_type=refresh_token`, the app's `client_id` alone) with
+/// `POST /v1/oauth/token` (`grant_type=refresh_token`, the app's `client_id` alone) with
 /// `Idempotency-Key`. Retried with the same key after `refresh_in_progress` or a failure that
 /// got no answer.
 async fn keyed_refresh(
@@ -654,7 +654,7 @@ async fn keyed_refresh(
     crate::ctx::check_url("Silicon Accounts", accounts_url)
         .map_err(|e| Failure::network(e.message))?;
     let http = http_client().map_err(Failure::network)?;
-    let url = format!("{}/oauth/token", accounts_url.trim_end_matches('/'));
+    let url = format!("{}/v1/oauth/token", accounts_url.trim_end_matches('/'));
     let form = [
         ("grant_type", "refresh_token"),
         ("refresh_token", refresh_token),
@@ -729,7 +729,7 @@ pub async fn revoke(accounts_url: &str, app_id: &str, token: &str) -> CliResult<
     };
     crate::ctx::check_url("Silicon Accounts", accounts_url)?;
     let http = http_client().map_err(unreachable)?;
-    let url = format!("{}/oauth/revoke", accounts_url.trim_end_matches('/'));
+    let url = format!("{}/v1/oauth/revoke", accounts_url.trim_end_matches('/'));
     let hint = if token.starts_with("sar_") {
         "refresh_token"
     } else {

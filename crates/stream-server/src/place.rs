@@ -74,7 +74,7 @@ impl Hub {
                 codes::TOO_MANY_ROOMS,
                 format!("You already own {max} rooms, the most one account may own."),
             )
-            .hint("Delete rooms you no longer need (DELETE /rooms/{room}).")
+            .hint("Delete rooms you no longer need (DELETE /v1/rooms/{room}).")
         };
         if let Some(cluster) = &self.cluster {
             let saved = cluster.store().create(config, max).await;

@@ -166,7 +166,7 @@ impl Ctx {
         })
     }
 
-    /// A Stream client without a token (for `GET /meta`).
+    /// A Stream client without a token (for `GET /v1/meta`).
     pub fn builder(&self) -> CliResult<StreamClientBuilder> {
         check_url("Silicon Stream", &self.api_url)?;
         let mut builder = StreamClient::builder()
@@ -243,7 +243,7 @@ impl Ctx {
     }
 
     /// A refused sign-in, explained: when the server trusts another Silicon Accounts than the
-    /// one this sign-in came from, say so (asks `GET /meta`, briefly).
+    /// one this sign-in came from, say so (asks `GET /v1/meta`, briefly).
     pub async fn explain_refusal(&self, mut e: CliError) -> CliError {
         let Some(session) = self.provider.session().await else {
             return e;

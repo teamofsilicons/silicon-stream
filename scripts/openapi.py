@@ -41,7 +41,7 @@ schemas={
  'InviteReceipt':obj(dict(request_id=uuid,notification={'anyOf':[ref('TeamReceipt'),ref('TingReceipt')]})),
  'NotificationInfo':info,'ErrorDetail':obj(dict(code=string,message=string,hint=string),['code','message']),'Error':obj(dict(error=ref('ErrorDetail')))
 }
-api=re.search(r'STREAM_BACKEND_URL: &str = "([^"]+)"',(ROOT/'crates/stream-proto/src/endpoints.rs').read_text())[1]; guide=api+'/interface.md'
+api=re.search(r'STREAM_BACKEND_URL: &str = "([^"]+)"',(ROOT/'crates/stream-proto/src/endpoints.rs').read_text())[1]; guide=api+'/v1/interface.md'
 paths={}
 def param(name,s,in_='query',required=False):
  return dict(name=name,schema=s,required=required or in_=='path',**{'in':in_})
@@ -53,28 +53,28 @@ def op(path,method,id,title,reply,*,status='200',body=None,params=(),public=Fals
  if body is not None:item['requestBody']={'required':True,'content':{body_mime:{'schema':body}}}
  if desc:item['description']=desc
  paths.setdefault(path,{})[method]=item
-for path,id,mime in [('/interface.md','interfaceGuide','text/markdown'),('/protocol.md','wireProtocol','text/markdown'),('/openapi.json','openApi','application/json'),('/healthz','health','text/plain')]:
+for path,id,mime in [('/v1/interface.md','interfaceGuide','text/markdown'),('/v1/protocol.md','wireProtocol','text/markdown'),('/openapi.json','openApi','application/json'),('/healthz','health','text/plain')]:
  op(path,'get',id,{'interfaceGuide':'Frontend integration guide','wireProtocol':'WebSocket and QUIC wire specification','openApi':'HTTP API contract','health':'Relay health'}[id],opaque if id=='openApi' else string,public=True,mime=mime)
-op('/meta','get','getMeta','Discover limits and transports',ref('Meta'),public=True)
-op('/me','get','getAccount','Read the signed-in account',ref('Account'))
-op('/organizations','get','listOrganizations','Read current organization membership and team share targets',ref('Organizations'))
-op('/rooms','get','listRooms','List owned rooms and optional shared rooms',obj(dict(rooms=arr(ref('Room')))),params=[param('include',enum('shared'))])
-op('/rooms','post','createRoom','Create a personal or organization-owned room',ref('Room'),status='201',body=ref('RoomInput'))
-room=param('room',uuid,'path'); rp='/rooms/{room}'
+op('/v1/meta','get','getMeta','Discover limits and transports',ref('Meta'),public=True)
+op('/v1/me','get','getAccount','Read the signed-in account',ref('Account'))
+op('/v1/organizations','get','listOrganizations','Read current organization membership and team share targets',ref('Organizations'))
+op('/v1/rooms','get','listRooms','List owned rooms and optional shared rooms',obj(dict(rooms=arr(ref('Room')))),params=[param('include',enum('shared'))])
+op('/v1/rooms','post','createRoom','Create a personal or organization-owned room',ref('Room'),status='201',body=ref('RoomInput'))
+room=param('room',uuid,'path'); rp='/v1/rooms/{room}'
 op(rp,'get','getRoom','Read a room with its members and tracks',ref('Room'),params=[room])
 op(rp,'patch','updateRoom','Change room settings, access rules or team grants',ref('Room'),params=[room],body=ref('RoomInput'))
 op(rp,'delete','deleteRoom','Close sessions and delete a managed room',None,status='204',params=[room])
 op(rp+'/send','post','sendFrame','Publish one frame',obj(dict(track=number,delivered_to=number)),status='202',body={'type':'string','format':'binary'},body_mime='*/*',params=[room,param('track',{'type':'string','pattern':'^[A-Za-z0-9._-]{1,64}$'},required=True),param('mode',mode)])
-op(rp+'/ws','get','joinWebSocket','Upgrade to a live room connection',None,status='101',params=[room],public=True,desc='Send the Stream token in the first hello message. See '+api+'/protocol.md for control messages, track frames, renewal and close events.')
-op('/people','get','searchPeople','Suggest Carbon and Silicon accounts',paged(ref('Person')),params=[param('q',string),param('room',uuid),param('contacts',boolean),param('saved_only',boolean),param('offset',number),param('limit',integer(1,100))])
-op('/people/resolve','get','resolvePerson','Read a profile with optional saved name and picture',ref('Person'),params=[param('id',string,required=True),param('contacts',boolean)])
-op('/contacts','get','listContacts','List saved contacts for the current account',paged(ref('Contact')),params=[param('q',string),param('kind',kind),param('trust',integer(1,255)),param('offset',number),param('limit',integer(1,200))])
-op('/contacts','post','saveContact','Save the complete contact snapshot and trust level',ref('Contact'),body=ref('ContactInput'))
-op('/contacts/{uuid}','get','getContact','Read one saved contact',ref('Contact'),params=[param('uuid',key,'path')])
-op('/contacts/{uuid}','delete','removeContact','Remove one saved contact',None,status='204',params=[param('uuid',key,'path')])
-op('/contacts/photos/{photo}','get','getContactPhoto','Read a private contact picture',{'type':'string','format':'binary'},mime='image/png',params=[param('photo',uuid,'path')])
-op('/notifications','get','notificationInfo','Discover the Ting invitation type',info,public=True)
-op('/notifications/enable','post','enableInvitations','Enable Ting invitations for this account',opaque)
+op(rp+'/ws','get','joinWebSocket','Upgrade to a live room connection',None,status='101',params=[room],public=True,desc='Send the Stream token in the first hello message. See '+api+'/v1/protocol.md for control messages, track frames, renewal and close events.')
+op('/v1/people','get','searchPeople','Suggest Carbon and Silicon accounts',paged(ref('Person')),params=[param('q',string),param('room',uuid),param('contacts',boolean),param('saved_only',boolean),param('offset',number),param('limit',integer(1,100))])
+op('/v1/people/resolve','get','resolvePerson','Read a profile with optional saved name and picture',ref('Person'),params=[param('id',string,required=True),param('contacts',boolean)])
+op('/v1/contacts','get','listContacts','List saved contacts for the current account',paged(ref('Contact')),params=[param('q',string),param('kind',kind),param('trust',integer(1,255)),param('offset',number),param('limit',integer(1,200))])
+op('/v1/contacts','post','saveContact','Save the complete contact snapshot and trust level',ref('Contact'),body=ref('ContactInput'))
+op('/v1/contacts/{uuid}','get','getContact','Read one saved contact',ref('Contact'),params=[param('uuid',key,'path')])
+op('/v1/contacts/{uuid}','delete','removeContact','Remove one saved contact',None,status='204',params=[param('uuid',key,'path')])
+op('/v1/contacts/photos/{photo}','get','getContactPhoto','Read a private contact picture',{'type':'string','format':'binary'},mime='image/png',params=[param('photo',uuid,'path')])
+op('/v1/notifications','get','notificationInfo','Discover the Ting invitation type',info,public=True)
+op('/v1/notifications/enable','post','enableInvitations','Enable Ting invitations for this account',opaque)
 op(rp+'/invitations','post','invite','Send an account, receiver or team invitation via Ting',ref('InviteReceipt'),body=ref('Invitation'),params=[room])
 data={'openapi':'3.1.0','info':{'title':'Silicon Stream','version':'1','description':'Use the access token for silicon-stream issued by Accounts to your Interface. Browser requests use bearer authentication and credentials: omit. No webhook is required for Ting.'},'servers':[{'url':api}],'externalDocs':{'url':guide},'security':[{'streamBearer':[]}],'paths':paths,'components':{'securitySchemes':{'streamBearer':{'type':'http','scheme':'bearer','bearerFormat':'JWT'}},'schemas':schemas}}
 (ROOT/'docs/openapi.json').write_text(json.dumps(data,indent=2,ensure_ascii=False)+'\n')

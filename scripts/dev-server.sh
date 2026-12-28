@@ -157,7 +157,7 @@ done
 say "running: pid $pid"
 cat <<EOF
 
-  HTTP API + WebSocket  $API_URL      (GET /healthz, GET /meta)
+  HTTP API + WebSocket  $API_URL      (GET /healthz, GET /v1/meta)
   QUIC                  localhost:8781 (UDP, ALPN silicon-stream/1)
   Silicon Accounts      $SILICON_ACCOUNTS_BACKEND_URL
   dev certificate       $CERT

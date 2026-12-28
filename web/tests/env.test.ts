@@ -34,7 +34,7 @@ test("every address can be set, and services are https or on this machine", () =
   assert.deepEqual([env.streamBackendUrl, env.accountsBackendUrl, env.accountsUrl, env.appsUrl], ["http://127.0.0.1:8780", "https://a.example", null, "https://apps.example"]);
   for (const name of ["SILICON_STREAM_BACKEND_URL", "SILICON_ACCOUNTS_BACKEND_URL"]) {
     assert.match(problems({ NODE_ENV: "development", [name]: "http://other.example" }), new RegExp(`${name}.*https`));
-    assert.match(problems({ [name]: "https://other.example" }), new RegExp(name));
+    assert.match(problems({ [name]: "https://other.example/v1" }), new RegExp(name));
   }
   assert.match(problems({ SILICON_STREAM_URL: "" }), /SILICON_STREAM_URL is not set/);
 });

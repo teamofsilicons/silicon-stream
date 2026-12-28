@@ -43,7 +43,7 @@ pub const USER_AGENT: &str = concat!("silicon-stream/", env!("CARGO_PKG_VERSION"
 ///
 /// Stateless: it never stores or refreshes tokens; you hand it an access token (and a new
 /// one with [`with_access_token`](Self::with_access_token)). Cheap to clone; clones share
-/// the HTTP connection pool and the cached `GET /meta`. `Debug` never shows the token.
+/// the HTTP connection pool and the cached `GET /v1/meta`. `Debug` never shows the token.
 ///
 /// ```no_run
 /// # async fn demo(token: String) -> Result<(), silicon_stream::Error> {
@@ -150,7 +150,7 @@ impl StreamClientBuilder {
     }
 
     /// Connect QUIC sessions to this address instead of the host and port the server
-    /// advertises in `GET /meta`. The TLS server name stays the advertised host.
+    /// advertises in `GET /v1/meta`. The TLS server name stays the advertised host.
     pub fn quic_addr(mut self, addr: SocketAddr) -> Self {
         self.quic_addr = Some(addr);
         self
@@ -253,7 +253,7 @@ fn normalize_api_url(raw: &str) -> Result<String> {
             "the API URL must not contain credentials",
         ));
     }
-    // The access token goes to this URL, and its /meta says where `hello` (with the token)
+    // The access token goes to this URL, and its /v1/meta says where `hello` (with the token)
     // goes: plain http is only for this machine.
     let loopback = match url.host() {
         Some(url::Host::Domain(d)) => d == "localhost" || d.ends_with(".localhost"),
@@ -308,16 +308,16 @@ impl StreamClient {
     /// Discover the server's optional Ting integration. No token is required.
     pub async fn notifications(&self) -> Result<silicon_stream_proto::NotificationInfo> {
         let response = self
-            .send(self.request(Method::GET, "/notifications"), false)
+            .send(self.request(Method::GET, "/v1/notifications"), false)
             .await?;
-        decode(response, "GET /notifications").await
+        decode(response, "GET /v1/notifications").await
     }
 
     /// Explicitly consent to receive Stream notifications through Ting.
     pub async fn enable_notifications(&self) -> Result<serde_json::Value> {
         self.json(
             Method::POST,
-            "/notifications/enable",
+            "/v1/notifications/enable",
             Some(&serde_json::json!({})),
         )
         .await
@@ -332,7 +332,7 @@ impl StreamClient {
     ) -> Result<silicon_stream_proto::InviteReceipt> {
         self.json(
             Method::POST,
-            &format!("/rooms/{room}/invitations"),
+            &format!("/v1/rooms/{room}/invitations"),
             Some(invitation),
         )
         .await
@@ -375,14 +375,14 @@ impl StreamClient {
         })
     }
 
-    /// `GET /meta` (no token needed): where the QUIC endpoint is, the Silicon Accounts
+    /// `GET /v1/meta` (no token needed): where the QUIC endpoint is, the Silicon Accounts
     /// URL tokens come from, and the server's limits. Always asks the server and refreshes
     /// the copy [`join`](Self::join) uses.
     pub async fn meta(&self) -> Result<Meta> {
         let resp = self
-            .send(self.request(Method::GET, "/meta"), false)
+            .send(self.request(Method::GET, "/v1/meta"), false)
             .await?;
-        let meta: Meta = decode(resp, "GET /meta").await?;
+        let meta: Meta = decode(resp, "GET /v1/meta").await?;
         if let Ok(mut cached) = self.inner.meta.lock() {
             *cached = Some(Arc::new(meta.clone()));
         }
@@ -398,12 +398,12 @@ impl StreamClient {
         }
     }
 
-    /// `GET /me`: the account the access token belongs to.
+    /// `GET /v1/me`: the account the access token belongs to.
     pub async fn me(&self) -> Result<AccountRef> {
-        self.json(Method::GET, "/me", None::<&()>).await
+        self.json(Method::GET, "/v1/me", None::<&()>).await
     }
 
-    /// `POST /rooms`: creates a room owned by the caller. Absent fields take the
+    /// `POST /v1/rooms`: creates a room owned by the caller. Absent fields take the
     /// defaults: unnamed, `join` owner only, `send` everyone. The name and rules are checked
     /// locally first (the server checks again and resolves the accounts).
     pub async fn create_room(&self, room: &CreateRoom) -> Result<Room> {
@@ -411,52 +411,52 @@ impl StreamClient {
             room.name.as_deref(),
             [room.join.as_ref(), room.send.as_ref()],
         )?;
-        self.json(Method::POST, "/rooms", Some(room)).await
+        self.json(Method::POST, "/v1/rooms", Some(room)).await
     }
 
-    /// `GET /rooms`: the rooms the caller owns (with live counts).
+    /// `GET /v1/rooms`: the rooms the caller owns (with live counts).
     pub async fn list_rooms(&self) -> Result<Vec<Room>> {
-        let list: RoomList = self.json(Method::GET, "/rooms", None::<&()>).await?;
+        let list: RoomList = self.json(Method::GET, "/v1/rooms", None::<&()>).await?;
         Ok(list.rooms)
     }
 
-    /// `GET /rooms?include=shared`: the rooms the caller owns, then the rooms shared with
+    /// `GET /v1/rooms?include=shared`: the rooms the caller owns, then the rooms shared with
     /// it (rooms it does not own whose `join` rule is `only` and names it). Rooms open to
     /// everyone are not listed.
     pub async fn list_rooms_with_shared(&self) -> Result<Vec<Room>> {
         let list: RoomList = self
-            .json(Method::GET, "/rooms?include=shared", None::<&()>)
+            .json(Method::GET, "/v1/rooms?include=shared", None::<&()>)
             .await?;
         Ok(list.rooms)
     }
 
-    /// `GET /rooms/{room}`: one room the caller may join, with its live members and
+    /// `GET /v1/rooms/{room}`: one room the caller may join, with its live members and
     /// tracks ([`RoomLive::Full`](crate::RoomLive::Full)). A room the caller may not join is
     /// `not_found` ([`Error::is_not_found`]).
     pub async fn get_room(&self, room: Uuid) -> Result<Room> {
-        self.json(Method::GET, &format!("/rooms/{room}"), None::<&()>)
+        self.json(Method::GET, &format!("/v1/rooms/{room}"), None::<&()>)
             .await
     }
 
-    /// `PATCH /rooms/{room}` (owner only): changes the name and/or rules; absent fields
+    /// `PATCH /v1/rooms/{room}` (owner only): changes the name and/or rules; absent fields
     /// stay, `name: Some("")` clears the name. Rule changes apply at once to live sessions.
     pub async fn update_room(&self, room: Uuid, patch: &UpdateRoom) -> Result<Room> {
         check_room_fields(
             patch.name.as_deref(),
             [patch.join.as_ref(), patch.send.as_ref()],
         )?;
-        self.json(Method::PATCH, &format!("/rooms/{room}"), Some(patch))
+        self.json(Method::PATCH, &format!("/v1/rooms/{room}"), Some(patch))
             .await
     }
 
-    /// `DELETE /rooms/{room}` (owner only). Everyone in it is kicked (`room_deleted`).
+    /// `DELETE /v1/rooms/{room}` (owner only). Everyone in it is kicked (`room_deleted`).
     pub async fn delete_room(&self, room: Uuid) -> Result<()> {
-        let rb = self.request(Method::DELETE, &format!("/rooms/{room}"));
+        let rb = self.request(Method::DELETE, &format!("/v1/rooms/{room}"));
         self.send(rb, true).await?;
         Ok(())
     }
 
-    /// `POST /rooms/{room}/send`: sends one frame without a session. The server opens the
+    /// `POST /v1/rooms/{room}/send`: sends one frame without a session. The server opens the
     /// named track on first use (with `content_type`, if any) and closes it after 60 s
     /// without sends. Returns how many listeners the frame was queued for.
     ///
@@ -481,7 +481,7 @@ impl StreamClient {
         if let Some(ct) = content_type {
             validate_content_type(ct)?;
         }
-        let mut url = url::Url::parse(&format!("{}/rooms/{room}/send", self.inner.api_url))
+        let mut url = url::Url::parse(&format!("{}/v1/rooms/{room}/send", self.inner.api_url))
             .map_err(|e| {
                 Error::invalid("invalid_url", format!("cannot build the send URL: {e}"))
             })?;
@@ -493,13 +493,13 @@ impl StreamClient {
             rb = rb.header(CONTENT_TYPE, ct);
         }
         let resp = self.send(rb, true).await?;
-        decode(resp, "POST /rooms/{room}/send").await
+        decode(resp, "POST /v1/rooms/{room}/send").await
     }
 
     /// Joins a room over QUIC and returns the live [`Session`] once the server has said
     /// `welcome`.
     ///
-    /// Uses `GET /meta` (cached after the first call) to find the QUIC endpoint, connects
+    /// Uses `GET /v1/meta` (cached after the first call) to find the QUIC endpoint, connects
     /// with ALPN `silicon-stream/1`, opens the control stream and sends `hello` with this
     /// client's access token. A refused `hello` is an [`Error::Kicked`]:
     /// `unauthorized` ([`Error::is_signed_out`]), `not_found` ([`Error::is_not_found`]; also
@@ -525,7 +525,7 @@ impl StreamClient {
         })
         .await
         .inspect_err(|_| {
-            // The QUIC endpoint may have moved: the next join reads /meta again.
+            // The QUIC endpoint may have moved: the next join reads /v1/meta again.
             if let Ok(mut cached) = self.inner.meta.lock() {
                 *cached = None;
             }

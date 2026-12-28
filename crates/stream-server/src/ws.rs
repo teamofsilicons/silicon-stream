@@ -1,4 +1,4 @@
-//! The WebSocket transport (`docs/PROTOCOL.md` §8): `GET /rooms/{room}/ws`, text
+//! The WebSocket transport (`docs/PROTOCOL.md` §8): `GET /v1/rooms/{room}/ws`, text
 //! messages are control messages, binary messages are frames. Same session semantics as
 //! QUIC, through the same [`Session`].
 

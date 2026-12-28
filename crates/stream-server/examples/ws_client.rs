@@ -7,7 +7,7 @@
 //!     [--count N] [--no-receive] [--stay]
 //! ```
 //!
-//! It joins ROOM over `ws://…/rooms/{room}/ws` and prints one JSON line per event on
+//! It joins ROOM over `ws://…/v1/rooms/{room}/ws` and prints one JSON line per event on
 //! stdout: every server control message as received, and `{"t":"frame",…}` for frames. With
 //! `--send TRACK` it opens that track and sends each stdin line as one frame; at the end of
 //! stdin it closes the track and leaves (`--stay` keeps listening). `--count N` leaves after
@@ -79,7 +79,7 @@ async fn run(args: Args) -> Result<ExitCode, BoxError> {
     let ws_base = base
         .strip_prefix("http://")
         .ok_or("only http:// API URLs are supported (plain ws://)")?;
-    let url = format!("ws://{ws_base}/rooms/{}/ws", args.room);
+    let url = format!("ws://{ws_base}/v1/rooms/{}/ws", args.room);
     let (ws, _) = tokio_tungstenite::connect_async(url.as_str()).await?;
     let (mut sink, mut source) = ws.split();
     let hello = ClientMsg::Hello {

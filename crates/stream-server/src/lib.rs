@@ -57,7 +57,7 @@ mod ws;
 pub use config::{AppSecret, Config};
 pub use server::{RunningServer, start};
 
-/// The server version, as reported by `GET /meta`.
+/// The server version, as reported by `GET /v1/meta`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The `error` code (and QUIC / WebSocket close reason) sessions get when the server shuts

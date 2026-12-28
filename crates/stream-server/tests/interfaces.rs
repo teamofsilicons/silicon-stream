@@ -46,7 +46,7 @@ fn subject(headers: &HeaderMap) -> Uuid {
 async fn organization_grants_and_current_membership_reach_http_ws_and_quic() {
     let active = Arc::new(AtomicBool::new(true));
     let transferred = Arc::new(AtomicBool::new(false));
-    let app = Router::new().route("/integrations/silicon-stream/me", get(|State((active,transferred)):State<(Arc<AtomicBool>,Arc<AtomicBool>)>, h:HeaderMap| async move {
+    let app = Router::new().route("/v1/integrations/silicon-stream/me", get(|State((active,transferred)):State<(Arc<AtomicBool>,Arc<AtomicBool>)>, h:HeaderMap| async move {
         let who=subject(&h);
         let changed = transferred.load(Ordering::SeqCst);
         let member = who != MALLORY.uuid && (who != BOB.uuid || active.load(Ordering::SeqCst)) && !(who == ALICE.uuid && changed);
@@ -73,16 +73,16 @@ async fn organization_grants_and_current_membership_reach_http_ws_and_quic() {
     let (status, limit) = server
         .api(
             Method::POST,
-            "/rooms",
+            "/v1/rooms",
             Some(&server.token(&ALICE)),
             Some(json!({"organization":policy})),
         )
         .await;
     assert_eq!(status, 409);
     assert_eq!(limit["error"]["code"], "too_many_rooms");
-    let path = format!("/rooms/{}", room.id);
+    let path = format!("/v1/rooms/{}", room.id);
     assert_eq!(server.get(&path, &MALLORY).await.0, 404);
-    let (_, rows) = server.get("/rooms?include=shared", &BOB).await;
+    let (_, rows) = server.get("/v1/rooms?include=shared", &BOB).await;
     assert_eq!(rows["rooms"][0]["organization"], policy);
     assert_eq!(
         server.patch(&path, &BOB, json!({"name":"Change"})).await.0,
@@ -146,14 +146,14 @@ async fn organization_grants_and_current_membership_reach_http_ws_and_quic() {
         .await;
     assert_eq!(server.get(&path, &BOB).await.0, 404);
     assert_eq!(
-        server.get("/rooms?include=shared", &BOB).await.1["rooms"],
+        server.get("/v1/rooms?include=shared", &BOB).await.1["rooms"],
         json!([])
     );
     transferred.store(true, Ordering::SeqCst);
     assert_eq!(server.get(&path, &ALICE).await.0, 404);
     assert_eq!(
         server
-            .get(&format!("/rooms/{}", personal.id), &ALICE)
+            .get(&format!("/v1/rooms/{}", personal.id), &ALICE)
             .await
             .0,
         200
@@ -174,10 +174,10 @@ async fn interface_bearer_requires_current_account_access_and_public_contract() 
     let server = TestServer::start_with(|c| c.authority_interval = Duration::from_secs(2)).await;
     let (_, spec) = server.api(Method::GET, "/openapi.json", None, None).await;
     assert_eq!(spec["openapi"], "3.1.0");
-    assert!(spec["paths"]["/rooms/{room}/invitations"]["post"].is_object());
+    assert!(spec["paths"]["/v1/rooms/{room}/invitations"]["post"].is_object());
     // However many requests bring a token, Accounts is asked about it once...
     let token = server.token(&ALICE);
-    let me = || server.api(Method::GET, "/me", Some(&token), None);
+    let me = || server.api(Method::GET, "/v1/me", Some(&token), None);
     let burst = futures::future::join_all((0..8).map(|_| me())).await;
     assert!(burst.iter().all(|(status, _)| *status == 200));
     assert_eq!(server.accounts.introspections(), 1);
@@ -218,7 +218,7 @@ async fn contact_proofs_limit_each_address_book_and_rank_across_pages() {
     };
     let app = Router::new()
         .route(
-            "/contacts",
+            "/v1/contacts",
             get(list).post(|h: HeaderMap, Json(v): Json<Value>| async move {
                 assert_eq!(
                     h["authorization"],
@@ -229,7 +229,7 @@ async fn contact_proofs_limit_each_address_book_and_rank_across_pages() {
             }),
         )
         .route(
-            "/photos/{id}",
+            "/v1/photos/{id}",
             get(|h: HeaderMap| async move {
                 assert_eq!(
                     h["authorization"],
@@ -240,7 +240,7 @@ async fn contact_proofs_limit_each_address_book_and_rank_across_pages() {
         );
     let (url, fixture) = serve(app).await;
     let server = TestServer::start_with(|config| config.contacts_backend_url = url).await;
-    let search = "/people?contacts=true&saved_only=true&q=alyl";
+    let search = "/v1/people?contacts=true&saved_only=true&q=alyl";
     let (status, v) = server.get(search, &ALICE).await;
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["items"][0]["uuid"], CAROL.uuid.to_string());
@@ -251,7 +251,7 @@ async fn contact_proofs_limit_each_address_book_and_rank_across_pages() {
         server
             .api(
                 Method::POST,
-                "/contacts",
+                "/v1/contacts",
                 Some(&server.token(&ALICE)),
                 Some(json!({"id":BOB.id,"name":"Ally Baker","trust":225}))
             )
@@ -260,7 +260,7 @@ async fn contact_proofs_limit_each_address_book_and_rank_across_pages() {
         200
     );
     let image = reqwest::Client::new()
-        .get(format!("{}/contacts/photos/{png}", server.base))
+        .get(format!("{}/v1/contacts/photos/{png}", server.base))
         .bearer_auth(server.token(&ALICE))
         .send()
         .await
