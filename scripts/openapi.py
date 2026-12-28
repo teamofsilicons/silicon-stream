@@ -53,8 +53,8 @@ def op(path,method,id,title,reply,*,status='200',body=None,params=(),public=Fals
  if body is not None:item['requestBody']={'required':True,'content':{body_mime:{'schema':body}}}
  if desc:item['description']=desc
  paths.setdefault(path,{})[method]=item
-for path,id,mime in [('/v1/interface.md','interfaceGuide','text/markdown'),('/v1/protocol.md','wireProtocol','text/markdown'),('/openapi.json','openApi','application/json'),('/healthz','health','text/plain')]:
- op(path,'get',id,{'interfaceGuide':'Frontend integration guide','wireProtocol':'WebSocket and QUIC wire specification','openApi':'HTTP API contract','health':'Relay health'}[id],opaque if id=='openApi' else string,public=True,mime=mime)
+for path,id,mime in [('/v1/interface.md','interfaceGuide','text/markdown'),('/v1/protocol.md','wireProtocol','text/markdown'),('/openapi.json','openApi','application/json'),('/healthz','health','text/plain'),('/health','healthAlias','text/plain'),('/readyz','ready','text/plain')]:
+ op(path,'get',id,{'interfaceGuide':'Frontend integration guide','wireProtocol':'WebSocket and QUIC wire specification','openApi':'HTTP API contract','health':'Relay health: the program runs','healthAlias':'The same answer as /healthz','ready':'Whether the relay can take people; 503 while it stops or cannot reach its database'}[id],opaque if id=='openApi' else string,public=True,mime=mime)
 op('/v1/meta','get','getMeta','Discover limits and transports',ref('Meta'),public=True)
 op('/v1/me','get','getAccount','Read the signed-in account',ref('Account'))
 op('/v1/organizations','get','listOrganizations','Read current organization membership and team share targets',ref('Organizations'))

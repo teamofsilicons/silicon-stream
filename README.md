@@ -29,14 +29,17 @@ crates/stream-client/   silicon-stream         the Rust package (lib silicon_str
 crates/stream-cli/      silicon-stream-cli     the CLI (bin silicon-stream)
 docs/DESIGN.md          engineering design (and the deviations from it, at the end)
 docs/PROTOCOL.md        the wire protocol, for clients in any language
+docs/INTERFACE.md       guide for building a frontend on another site
+docs/openapi.json       the HTTP contract (scripts/openapi.py writes it)
 scripts/dev-server.sh   start a local development server (scripts/stop-server.sh stops it)
-scripts/openapi.py      write docs/openapi.json, the HTTP contract
+scripts/openapi.py      write docs/openapi.json
+migrations/             the Postgres tables
 apps.yaml               Silicon Apps package manifest (the CLI's release packages follow it)
 udd/understanding.md    product understanding
 demos/codex-live/       demo: watch Codex work live in a web page (Stream + silicon omni)
 web/                    stream.teamofsilicons.com: the landing page and every stream you can watch, live
-deploy/                 the production server (backend.stream.teamofsilicons.com): stack, install, DNS
-.github/                the checks GitHub runs when someone starts them
+Dockerfile, deploy/     the image and how it runs in pods (backend.stream.teamofsilicons.com)
+.github/                the checks and the backend's release on GitHub
 ```
 
 The CLI binary is `silicon-stream`, not `stream`, because ImageMagick already ships a
@@ -54,9 +57,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 GitHub can run these checks too (`.github/workflows/ci.yml`), together with `cargo fmt --all --check`, the
 website's checks and browser test, the deploy scripts' tests, a check that `docs/openapi.json` is what
-`scripts/openapi.py` writes, and a compile check of `demos/codex-live`. For now they start only by hand:
+`scripts/openapi.py` writes, and a compile check of `demos/codex-live`. These start only by hand:
 `gh workflow run ci.yml --ref BRANCH`, with `-f part=web` to run one part. They use no secret and deploy
-nothing.
+nothing. The backend's tests and its image run by themselves for pull requests to `staging`: see
+[deploy/pods/](deploy/pods/README.md#what-github-does).
 
 None of the tests touch the network. The server and client tests run the real server in
 process against a fake Silicon Accounts (`crates/stream-server/tests/common`). There are
@@ -155,7 +159,7 @@ Stream can notify an account or one running agent that it should join a room. En
 integration on the server with `SILICON_TING_BACKEND_URL` and `ACCOUNTS_APP_SECRET`. The first
 invitation registers the public `silicon-stream.roomInvitation` schema using an Accounts app
 proof. Frames never go to Ting and the relay keeps working when Ting is unavailable. The web
-app has **Enable notifications** on Streams and **Invite** beside Here now for a room's owner.
+app has **Enable notifications** on Streams and **Invite** on the page of a room you manage.
 
 ```sh
 # Recipient: explicitly consent once, then use an existing Ting login in the same home.
@@ -207,8 +211,9 @@ The [Interface API guide](https://backend.stream.teamofsilicons.com/v1/interface
 
 Any language can use Stream without the Rust package. `docs/PROTOCOL.md` is the full reference:
 HTTP API, QUIC framing, WebSocket framing, HTTP send, limits and error codes. The base path is
-`/v1`, and every call except `/healthz`, `/v1/meta`, and `/v1/notifications` takes `Authorization: Bearer <access
-token>`. Browser apps on any origin may call the API (CORS: any origin, methods GET, POST,
+`/v1`, and every call takes `Authorization: Bearer <access token>`, except the health checks
+(`/healthz`, `/health`, `/readyz`), `/v1/meta`, `/v1/notifications` and the documents
+(`/openapi.json`, `/v1/interface.md`, `/v1/protocol.md`). Browser apps on any origin may call the API (CORS: any origin, methods GET, POST,
 PATCH, DELETE, OPTIONS, headers `Authorization` and `Content-Type`, no cookies or other
 credentials).
 
@@ -292,7 +297,7 @@ Each value can be set as an environment variable or as the matching flag
 | `ACCOUNTS_APP_SECRET` | | Stream app secret for authenticated requests, account lookups and delegated Contacts/Ting proofs |
 | `STREAM_MAX_FRAME_BYTES` | 1048576 | largest frame |
 | `STREAM_MAX_MEMBERS` | 256 | sessions per room |
-| `STREAM_MAX_ROOMS_PER_OWNER` | 200 | rooms per account |
+| `STREAM_MAX_ROOMS_PER_OWNER` | 200 | rooms per account or organization |
 | `STREAM_MAX_TRACKS_PER_SESSION` | 32 | open tracks per session |
 | `STREAM_MAX_SESSIONS_PER_ACCOUNT` | 200 | live sessions of one account across all rooms and transports, HTTP virtual sessions included (beyond it: `kicked too_many_sessions`, or `409` for HTTP send) |
 | `STREAM_MAX_CONNECTIONS` | 10000 | concurrent QUIC + WebSocket connections; beyond it new ones are refused before any token check (QUIC `CONNECTION_REFUSED`, WebSocket `503 server_busy`) |
@@ -313,7 +318,7 @@ closes a connection whose request head takes more than 10 s (also an idle keep-a
 connection), answers `408` to a request body that takes more than 30 s, and holds at most 10000
 plain HTTP connections (a new one beyond that gets `503 server_busy`). These are fixed. The
 proxy should still apply its own timeouts, WebSocket message-size limits and rate limits:
-the server has no rate limits yet (see `docs/DESIGN.md` §8).
+the server has no rate limits yet, except for invitations (see `docs/DESIGN.md` §8).
 
 ## Limits
 
@@ -338,10 +343,10 @@ the server has no rate limits yet (see `docs/DESIGN.md` §8).
 - Stream data is never stored. Frames sit in bounded in-memory queues only while they are
   relayed. There is no history, replay, recording or message queue. With no listeners, frames
   are accepted and dropped.
-- Live state (sessions, tracks, members) is never persisted. Track ids restart after a
-  server restart.
-- Only room **configuration** is kept: id, name, owner, rules and timestamps. It is in Postgres
-  (`DATABASE_URL`), so rooms survive restarts. Accounts are stored there as uuid and kind only;
+- Live state (sessions, tracks, members) is never persisted. Track ids start again
+  when a room was empty for a while or the server restarted.
+- Only room **configuration** is kept: id, name, owner, organization and team permissions,
+  rules and timestamps. It is in Postgres (`DATABASE_URL`), so rooms survive restarts. Accounts are stored there as uuid and kind only;
   current ids are looked up from Silicon Accounts.
 - No tokens are stored by the server or the Rust package. The CLI keeps its own sign-in in
   `$SILICON_HOME/.stream/session.json` (else `~/.stream/session.json`, mode 0600). It is used only

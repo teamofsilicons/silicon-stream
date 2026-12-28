@@ -693,7 +693,7 @@ async fn list_rooms(
                 codes::INVALID_REQUEST,
                 "include takes one value: shared.",
             )
-            .hint("GET /v1/rooms lists the rooms you own; ?include=shared adds the rooms whose join rule names you."));
+            .hint("GET /v1/rooms lists the rooms you own; ?include=shared adds the rooms shared with you."));
         }
     };
     // The rooms are closed during shutdown; an empty list would be wrong.

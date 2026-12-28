@@ -219,7 +219,7 @@ pub struct Config {
     #[arg(long, env = "STREAM_MAX_MEMBERS", default_value_t = DEFAULT_MAX_MEMBERS)]
     pub max_members: u32,
 
-    /// Most rooms one account may own.
+    /// Most rooms one account or organization may own.
     #[arg(long, env = "STREAM_MAX_ROOMS_PER_OWNER", default_value_t = DEFAULT_MAX_ROOMS_PER_OWNER)]
     pub max_rooms_per_owner: u32,
 

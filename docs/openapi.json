@@ -110,10 +110,68 @@
     "/healthz": {
       "get": {
         "operationId": "health",
-        "summary": "Relay health",
+        "summary": "Relay health: the program runs",
         "responses": {
           "200": {
-            "description": "Relay health",
+            "description": "Relay health: the program runs",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/health": {
+      "get": {
+        "operationId": "healthAlias",
+        "summary": "The same answer as /healthz",
+        "responses": {
+          "200": {
+            "description": "The same answer as /healthz",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error from the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/readyz": {
+      "get": {
+        "operationId": "ready",
+        "summary": "Whether the relay can take people; 503 while it stops or cannot reach its database",
+        "responses": {
+          "200": {
+            "description": "Whether the relay can take people; 503 while it stops or cannot reach its database",
             "content": {
               "text/plain": {
                 "schema": {

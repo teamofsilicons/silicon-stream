@@ -1,6 +1,6 @@
 /**
- * "Give me a session whose access token is good for a while": the one decision proxy.ts (page loads), /auth/refresh (the
- * browser's session keeper) and /api/* make before using a session, each with its own lead time (REFRESH_AHEAD).
+ * "Give me a session whose access token is good for a while": the one decision proxy.ts (page loads) and POST /auth/token
+ * (the browser's access token) make before using a session, each with its own lead time (REFRESH_AHEAD).
  * Refreshing goes through the single-flight refresh in tokens.ts.
  */
 import { REFRESH_AHEAD, type StoredSession } from "./session";

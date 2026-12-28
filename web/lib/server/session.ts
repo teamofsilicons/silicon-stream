@@ -1,8 +1,8 @@
 /**
  * The session, held by the Next server (a BFF): the signed-in account's Silicon Accounts tokens for this app live in one
- * sealed, httpOnly, SameSite=Lax cookie (Secure and `__Host-` prefixed over https). The browser never sees a token;
- * route handlers and proxy.ts read the cookie, refresh the access token when it is about to expire (lib/server/tokens.ts),
- * and call the app's service with `Authorization: Bearer`.
+ * sealed, httpOnly, SameSite=Lax cookie (Secure and `__Host-` prefixed over https). Page scripts can't read it;
+ * route handlers and proxy.ts do, and refresh the access token when it is about to expire (lib/server/tokens.ts). A page
+ * gets only the access token, from POST /auth/token, and calls the app's service with it.
  *
  * This file is the cookie side: the session and pending sign-in cookies, PKCE, return paths, the same-origin guard and
  * error bodies. Adapted from the developer site (silicon-accounts/developer/lib/server/session.ts).
@@ -36,7 +36,7 @@ export interface StoredSession {
   acct: SessionAccount;
 }
 
-/** Refresh ahead of expiry: page loads (proxy.ts) at 2 minutes, the browser's session keeper at 5, /api/* only at 30 s. */
+/** Refresh ahead of expiry: page loads (proxy.ts, `page`) at 2 minutes, POST /auth/token (`keeper`) at 5. */
 export const REFRESH_AHEAD = { page: 2 * 60_000, keeper: 5 * 60_000, api: 30_000 } as const;
 
 /** Reads an `account` object from a token response into what the session keeps; null when it is not one. */
