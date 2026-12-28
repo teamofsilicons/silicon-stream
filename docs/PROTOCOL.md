@@ -687,7 +687,7 @@ sessions). A first message other than `hello`, a second `hello`, or no `hello` w
 `protocol_error`.
 
 While live, the server may at any time send `kicked` with `access_removed` (join rule changed),
-`room_deleted`, `token_expired` (no good `reauth` within 30 s after `exp`) or `too_slow` (the
+`room_deleted`, `token_expired` (no good `reauth` before `exp`) or `too_slow` (the
 reliable queue or the control queue overflowed, or no stream credit came for 10 s).
 
 A session never receives its own frames.
@@ -782,7 +782,7 @@ Content-Type: text/plain
 | name | value | notes |
 |---|---|---|
 | ALPN | `silicon-stream/1` | protocol version 1 |
-| app id / token `aud` | `stream` | |
+| app id / token `aud` | `silicon-stream` | |
 | control message, client → server | ≤ 65536 bytes (64 KiB) of JSON | QUIC prefix not counted |
 | control message, server → client | ≤ 4194304 bytes (4 MiB) of JSON | a whole `welcome` always fits |
 | JSON request body (HTTP) | ≤ 262144 bytes (256 KiB) | `413 payload_too_large` |
@@ -861,7 +861,7 @@ Clients must treat unknown codes like any other error.
 |---|---|
 | `access_removed` | the join rule changed and no longer lets this account in |
 | `room_deleted` | the owner deleted the room |
-| `token_expired` | no good `reauth` within 30 s after the token's `exp` |
+| `token_expired` | no good `reauth` before the token's `exp` |
 | `too_slow` | the session did not keep up: its reliable queue (8 MiB) or its control queue (1024 messages) overflowed, or it gave no stream credit for a new reliable stream within 10 s |
 | `protocol_error` | broken framing or messages, no `hello` in time, second `hello` |
 | `room_full` | `hello` into a room with `max_members` sessions, or one that holds too much for one `welcome` (4 MiB) |
