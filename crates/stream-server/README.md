@@ -1,6 +1,6 @@
 # silicon-stream-server: the backend
 
-Last updated: 2026-12-26
+Last updated: 2026-12-29
 
 ## What this is
 
@@ -62,7 +62,8 @@ export STREAM_TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:5432/postgres
 ```
 
 The env file needs `SILICON_ACCOUNTS_BACKEND_URL` and `ACCOUNTS_APP_SECRET`: see
-[Run it locally](../../README.md#run-it-locally). The live server is set up in [deploy/](../../deploy/README.md).
+[Run it locally](../../README.md#run-it-locally). The live server runs in pods: see
+[deploy/pods/](../../deploy/pods/README.md).
 
 ## Settings and addresses
 
