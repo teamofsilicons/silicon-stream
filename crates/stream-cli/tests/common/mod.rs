@@ -216,7 +216,7 @@ fn router(state: Arc<Inner>) -> Router {
                 let claims: Value = body.get("token").and_then(|t| t.split('.').nth(1))
                     .and_then(|p| URL_SAFE_NO_PAD.decode(p).ok())
                     .and_then(|p| serde_json::from_slice(&p).ok()).unwrap_or(Value::Null);
-                Json(json!({"active": claims["sub"].is_string(), "sub":claims["sub"], "client_id":claims["aud"], "token_type":"access_token"}))
+                Json(json!({"active": claims["sub"].is_string(), "sub":claims["sub"], "client_id":claims["aud"], "token_type":"access_token", "exp":claims["exp"]}))
             }))
             .route(
             "/.well-known/openid-configuration",

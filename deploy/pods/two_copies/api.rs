@@ -119,7 +119,10 @@ fn cases(method: &str, path: &str, t: &Things) -> Vec<Case> {
         ("GET", "/openapi.json") => {
             vec![case("normal", &ALICE, path, 200, "\"openapi\"").signed_out()]
         }
-        ("GET", "/healthz") => vec![case("normal", &ALICE, path, 200, "ok").signed_out()],
+        ("GET", "/healthz" | "/health") => {
+            vec![case("normal", &ALICE, path, 200, "ok").signed_out()]
+        }
+        ("GET", "/readyz") => vec![case("normal", &ALICE, path, 200, "ready").signed_out()],
         ("GET", "/v1/meta") => vec![case("normal", &ALICE, path, 200, "\"quic\"").signed_out()],
         ("GET", "/v1/notifications") => {
             vec![case("normal", &ALICE, path, 200, "\"enabled\":true").signed_out()]

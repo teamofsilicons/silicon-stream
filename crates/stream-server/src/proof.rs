@@ -6,7 +6,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ring::hmac;
+use aws_lc_rs::hmac;
 use uuid::Uuid;
 
 /// The header a passed-on HTTP request or WebSocket upgrade carries.

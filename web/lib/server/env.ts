@@ -2,7 +2,7 @@
  * The server's settings, read from the environment at request time (never baked into the build) and checked together:
  * a route that needs a setting answers exactly what is missing instead of guessing.
  *
- *   APP_ID            this app's Silicon Accounts app_id                       [default: stream]
+ *   APP_ID            this app's Silicon Accounts app_id                       [default: silicon-stream]
  *   APP_SECRET        the app secret (sa_app_…). Server only: code exchange, refresh and revoke send it (HTTP Basic)
  *   SESSION_SECRET    at least 32 bytes of randomness; seals the session cookies (openssl rand -base64 48)
  *   EXTRA_ORIGINS     optional, comma separated: more origins allowed to send state-changing requests (CSRF guard)

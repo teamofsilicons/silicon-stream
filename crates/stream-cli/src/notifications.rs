@@ -50,10 +50,10 @@ pub async fn invite(ctx: &Ctx, room: &str, request: InviteRequest) -> CliResult<
 }
 
 pub async fn listen(ctx: &Ctx) -> CliResult<()> {
-    // This executable includes both Accounts' aws-lc provider and Stream's ring provider.
+    // This executable includes two providers: aws-lc-rs (Accounts, Stream) and ring (Ting).
     // Ting's WebSocket needs an explicit choice; the stateless Stream library sets no global.
     if rustls::crypto::CryptoProvider::get_default().is_none() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     }
     let client = ctx.client().await?;
     let me = client.me().await?;

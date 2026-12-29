@@ -21,8 +21,14 @@ fn code(v: &Value) -> &str {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn healthz_meta_and_me() {
     let t = TestServer::start().await;
-    let (status, body) = t.api(Method::GET, "/healthz", None, None).await;
-    assert_eq!((status, body), (StatusCode::OK, Value::String("ok".into())));
+    for path in ["/healthz", "/health"] {
+        let (status, body) = t.api(Method::GET, path, None, None).await;
+        assert_eq!(
+            (status, body),
+            (StatusCode::OK, Value::String("ok".into())),
+            "{path}"
+        );
+    }
 
     let (status, body) = t.api(Method::GET, "/v1/meta", None, None).await;
     assert_eq!(status, StatusCode::OK);
@@ -486,8 +492,13 @@ async fn jwks_rotation_refetches_at_most_once_per_interval() {
     t.stop().await;
 
     // Once the interval has passed, an unknown key triggers exactly one refetch.
+    // (A refused token first: the token checker has keys of its own, which it reads for the first
+    // good token and then also at most every 30 s.)
     let t = TestServer::start_with(|c| c.jwks_refetch_interval = Duration::from_millis(100)).await;
-    assert_eq!(t.get("/v1/me", &ALICE).await.0, StatusCode::OK);
+    let refused = t.accounts.foreign_token(&ALICE);
+    let (status, _) = t.api(Method::GET, "/v1/me", Some(&refused), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(t.accounts.jwks_fetches(), 1);
     t.accounts.add_key("k3", 3);
     tokio::time::sleep(Duration::from_millis(150)).await;
     let rotated = t.accounts.mint_key(&ALICE, 3, "k3");

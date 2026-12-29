@@ -89,6 +89,8 @@ pub fn router(hub: Arc<Hub>) -> Router {
             }),
         )
         .route("/healthz", get(|| async { "ok" }))
+        // The same answer for people and tools. No counts: it is public.
+        .route("/health", get(|| async { "ok" }))
         .route("/readyz", get(ready))
         .route("/v1/meta", get(meta))
         .route("/v1/me", get(me))
@@ -691,7 +693,7 @@ async fn list_rooms(
                 codes::INVALID_REQUEST,
                 "include takes one value: shared.",
             )
-            .hint("GET /v1/rooms lists the rooms you own; ?include=shared adds the rooms whose join rule names you."));
+            .hint("GET /v1/rooms lists the rooms you own; ?include=shared adds the rooms shared with you."));
         }
     };
     // The rooms are closed during shutdown; an empty list would be wrong.

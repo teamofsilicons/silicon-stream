@@ -1547,8 +1547,10 @@ fn anybody() -> rustls::ClientConfig {
         }
 
         fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-            let ring = rustls::crypto::ring::default_provider();
-            ring.signature_verification_algorithms.supported_schemes()
+            let provider = rustls::crypto::aws_lc_rs::default_provider();
+            provider
+                .signature_verification_algorithms
+                .supported_schemes()
         }
     }
 

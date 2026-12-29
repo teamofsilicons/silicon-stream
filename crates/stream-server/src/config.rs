@@ -48,6 +48,10 @@ pub const DATABASE_LOST_AFTER: Duration = Duration::from_secs(180);
 /// How long a copy keeps a room that nobody is in.
 pub const EMPTY_ROOM_KEPT: Duration = Duration::from_secs(60);
 
+/// How long an answer from Accounts is used without news about sign-outs: the longest an ended
+/// sign-in still works.
+pub const REMEMBER_TOKENS_FOR: Duration = Duration::from_secs(180);
+
 fn seconds(text: &str) -> Result<Duration, String> {
     let seconds = text.trim().parse::<f64>().map_err(|e| e.to_string())?;
     Duration::try_from_secs_f64(seconds).map_err(|e| e.to_string())
@@ -207,6 +211,11 @@ pub struct Config {
     #[arg(skip = Duration::from_secs(60))]
     pub authority_interval: Duration,
 
+    /// How long Accounts' answer about a token is used while Accounts can't tell this server about
+    /// sign-outs. While it can, the answer is used until the token expires.
+    #[arg(skip = REMEMBER_TOKENS_FOR)]
+    pub remember_tokens_for: Duration,
+
     /// Silicon Stream's website, where invitation links lead.
     #[arg(long, env = "SILICON_STREAM_URL", default_value = STREAM_URL)]
     pub stream_url: String,
@@ -219,7 +228,7 @@ pub struct Config {
     #[arg(long, env = "STREAM_MAX_MEMBERS", default_value_t = DEFAULT_MAX_MEMBERS)]
     pub max_members: u32,
 
-    /// Most rooms one account may own.
+    /// Most rooms one account or organization may own.
     #[arg(long, env = "STREAM_MAX_ROOMS_PER_OWNER", default_value_t = DEFAULT_MAX_ROOMS_PER_OWNER)]
     pub max_rooms_per_owner: u32,
 
@@ -340,6 +349,7 @@ impl Default for Config {
             organizations_backend_url: ORGANIZATIONS_BACKEND_URL.to_owned(),
             contacts_backend_url: CONTACTS_BACKEND_URL.to_owned(),
             authority_interval: Duration::from_secs(60),
+            remember_tokens_for: REMEMBER_TOKENS_FOR,
             stream_url: STREAM_URL.to_owned(),
             max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
             max_members: DEFAULT_MAX_MEMBERS,

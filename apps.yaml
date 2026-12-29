@@ -2,7 +2,7 @@
 # silicon-stream); each target, linux-aarch64 too, is uploaded as its own package.
 #
 # This file goes at the root of the package directory (next to bin/), as described in
-# silicon-accounts/docs-apps/reference/manifest.md. Build the three required targets with
+# silicon-apps/crates/package/README.md. Build the three required targets with
 #   cargo build --release -p silicon-stream-cli --target <triple>
 # and copy each `silicon-stream` binary to the path below, then:
 #   silicon-apps validate ./package && silicon-apps pack ./package --output ./stream.tar.gz

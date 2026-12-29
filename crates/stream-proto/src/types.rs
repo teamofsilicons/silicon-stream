@@ -110,7 +110,7 @@ impl fmt::Display for Via {
 /// `content_type` is always present (`null` when none).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrackInfo {
-    /// Server-assigned id, unique within the room for the server's lifetime.
+    /// Server-assigned id. The room does not use it again while anybody is in it.
     pub id: u32,
     /// Track name (`[A-Za-z0-9._-]{1,64}`), e.g. `audio`, `chat`.
     pub name: String,
@@ -184,7 +184,7 @@ pub struct ServerLimits {
     pub max_tracks_per_session: u32,
     /// Most sessions per room.
     pub max_members: u32,
-    /// Most rooms one account may own.
+    /// Most rooms one account or organization may own.
     pub max_rooms_per_owner: u32,
 }
 
@@ -232,7 +232,7 @@ fn enabled() -> bool {
 /// `{"app_id":"silicon-stream","version","quic":{host,port,alpn,enabled},"ws_path","accounts_url","limits"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Meta {
-    /// Always `stream`.
+    /// Stream's app id at Silicon Accounts, `silicon-stream`.
     pub app_id: String,
     /// Server version.
     pub version: String,
@@ -264,7 +264,7 @@ pub struct OrganizationRoom {
     pub teams: std::collections::BTreeMap<String, TeamAccess>,
 }
 
-/// A room: `{"id","name","owner","join","send","created_at","updated_at","live"}`.
+/// A room: `{"id","name","organization"?,"owner","join","send","created_at","updated_at","live"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Room {
     /// UUIDv7.

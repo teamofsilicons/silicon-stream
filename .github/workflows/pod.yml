@@ -1,14 +1,15 @@
-# The Rust tests before a change to the backend gets into `main`. The finished image is built and tested by backend.yml.
+# The Rust tests before a change to the backend gets into `staging`. The finished image is built and tested by backend.yml.
 # This one holds no secret, uploads no image and deploys nothing.
 #
-# The Rust tests start for every pull request, without a `paths` filter: `main` can require them, and a pull request
+# The Rust tests start for every pull request, without a `paths` filter: `staging` can require them, and a pull request
 # waits forever for a required check that never comes. When nothing in the backend changed, they are done at once.
 name: pod
 
 on:
   pull_request:
+    branches: [staging]
   push:
-    branches: [main]
+    branches: [staging]
 
 permissions:
   contents: read
@@ -46,7 +47,7 @@ jobs:
         id: look
         shell: bash
         env:
-          # A pull request is tested when it changes something in `main`, and `main` when a push brought something.
+          # A pull request is tested when it changes something in `staging`, and `staging` when a push brought something.
           OLD: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
         run: bash deploy/pods/backend-changed.sh "$OLD" HEAD | tee -a "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
@@ -57,7 +58,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: ${{ steps.look.outputs.changed == 'yes' }}
         with:
-          # A pull request uses what `main` saved and saves nothing itself.
+          # A pull request uses what a push saved and saves nothing itself.
           save-if: ${{ github.event_name == 'push' }}
 
       # From here on every step runs, also after one that failed: one run shows everything that is wrong. (Nothing

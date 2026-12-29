@@ -15,29 +15,43 @@ jobs:
       - name: Require a staging merge
         env:
           HEAD_BRANCH: ${{ github.head_ref }}
-        run: test "$HEAD_BRANCH" = staging
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+        run: test "$HEAD_REPOSITORY/$HEAD_BRANCH" = "$GITHUB_REPOSITORY/staging"
   promotion:
     name: Main promotion has a tested candidate
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     permissions:
+      actions: read
       contents: read
       statuses: read
     steps:
-      - name: Require the staging candidate status
+      # The commit must be the one that was tested: every workflow that its push to staging started has passed (server, website,
+      # packages), and its image is stored. Somebody's own copy of this repository can't bring one: its commits have no such runs here.
+      - name: Everything that ran on staging has passed
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          for _ in $(seq 1 120); do
-            state=$(gh api "repos/$REPOSITORY/commits/$HEAD_SHA/statuses" --jq '[.[] | select(.context == "silicon/staging") | .state] | first // "missing"')
-            case "$state" in
-              success) exit 0 ;;
-              failure|error) exit 1 ;;
-            esac
+          for _ in $(seq 1 180); do
+            # A question that GitHub doesn't answer is asked again. Of a workflow that ran twice, the newer run counts.
+            runs=$(gh api "repos/$REPOSITORY/actions/runs?head_sha=$HEAD_SHA&branch=staging&event=push&per_page=100" --jq '
+              [.workflow_runs | group_by(.workflow_id)[] | max_by(.run_number)] | .[] | [.name, .status, .conclusion // "-", .html_url] | @tsv') || runs=
+            image=$(gh api "repos/$REPOSITORY/commits/$HEAD_SHA/statuses" --jq '[.[] | select(.context == "silicon/staging") | .state] | first // "missing"') || image=unknown
+            bad=$(awk -F'\t' '$2 == "completed" && $3 != "success" && $3 != "skipped" && $3 != "neutral"' <<< "$runs")
+            if [ -n "$bad" ] || [ "$image" = failure ] || [ "$image" = error ]; then
+              echo "::error::This commit did not pass on staging. Repair it there first."
+              printf '%s\nThe image: %s\n' "$bad" "$image"
+              exit 1
+            fi
+            open=$(awk -F'\t' '$2 != "" && $2 != "completed" {print $1}' <<< "$runs")
+            if [ -n "$runs" ] && [ -z "$open" ] && [ "$image" = success ]; then
+              printf 'Passed on staging:\n%s\n' "$runs"
+              exit 0
+            fi
             sleep 30
           done
+          echo "::error::The tests on staging did not end in time: ${open:-no run found}, the image: $image"
           exit 1
-
