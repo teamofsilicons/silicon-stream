@@ -131,7 +131,7 @@ impl Config {
                     .map(|rest| format!("ws://{rest}"))
             })
             .unwrap_or_else(|| base.to_owned());
-        format!("{base}/rooms/{room}/ws")
+        format!("{base}/v1/rooms/{room}/ws")
     }
 }
 

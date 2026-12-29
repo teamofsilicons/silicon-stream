@@ -1,10 +1,11 @@
 # Stream in pods
 
-Last updated: 2026-12-26
+Last updated: 2026-12-29
 
-A **pod** is one running copy of the server in its own small box. **Stream runs as one to six copies**, depending on how much there is to do. At an
-update the new copy starts next to the old one, which then gives its rooms away. After a crash another copy takes over. Clients come back by
-themselves, and no room is lost.
+A **pod** is one running copy of the server in its own small box. **Stream can run as one to six copies**, depending on how much there is to do.
+Production keeps it at one for now (`apps/stream/production/settings.yaml` in silicon-infrastructure).
+At an update the new copy starts next to the old one, which then gives its rooms away. After a crash another copy takes over. Clients come
+back by themselves, and no room is lost.
 
 | File | What it is |
 |---|---|
@@ -56,9 +57,10 @@ QUIC. The website works as before, over WebSocket. `silicon-stream listen` and `
 
 ## What GitHub does
 
-For every pull request and every merge to `main`, GitHub builds the image and runs `test.sh` with it (`.github/workflows/backend.yml`), and it runs the
-Rust tests if something in the backend changed (`.github/workflows/pod.yml`). A merge to `main` brings the tested image live only when the variable
-`SILICON_DEPLOYS` is `on`: before that, nothing is uploaded and nothing goes live.
+- **A pull request to `staging`, and every push to it:** GitHub builds the image and runs `test.sh` with it (`.github/workflows/backend.yml`), and it
+  runs the Rust tests if something in the backend changed (`.github/workflows/pod.yml`). After a push it also stores the tested image.
+- **A pull request to `main`** passes only when it comes from `staging` and the image of that commit passed
+  (`.github/workflows/main-source.yml`). The merge brings exactly this image live, without building it again, but only when the variable `SILICON_DEPLOYS` is `on`.
 
 ## Run the test on your computer
 

@@ -195,7 +195,7 @@ fn accounts(inner: Arc<Inner>) -> Router {
         let me = format!("http://{}", headers["host"].to_str().unwrap_or_default());
         Json(
             json!({"issuer": ISSUER, "authorization_endpoint": format!("{ISSUER}/authorize"),
-                    "token_endpoint": format!("{me}/oauth/token"), "jwks_uri": format!("{me}/.well-known/jwks.json")}),
+                    "token_endpoint": format!("{me}/v1/oauth/token"), "jwks_uri": format!("{me}/.well-known/jwks.json")}),
         )
     });
     let introspect = post(
@@ -204,7 +204,8 @@ fn accounts(inner: Arc<Inner>) -> Router {
                 return refuse(StatusCode::UNAUTHORIZED, "invalid_client");
             }
             let who = form.get("token").and_then(|t| subject(t));
-            Json(json!({"active": who.is_some(), "sub": who.map(|u| u.uuid), "client_id": "silicon-stream", "token_type": "access_token"}))
+            let exp = time::OffsetDateTime::now_utc().unix_timestamp() + 1800;
+            Json(json!({"active": who.is_some(), "sub": who.map(|u| u.uuid), "client_id": "silicon-stream", "token_type": "access_token", "exp": exp}))
                 .into_response()
         },
     );
@@ -227,13 +228,13 @@ fn accounts(inner: Arc<Inner>) -> Router {
             "/.well-known/jwks.json",
             get(|State(s): Shared| async move { Json(s.keys.clone()) }),
         )
-        .route("/oauth/introspect", introspect)
-        .route("/oauth/token", post(sign_in))
-        .route("/oauth/revoke", post(|| async { StatusCode::OK }))
-        .route("/proofs/{kind}", post(proof))
-        .route("/accounts/by-id/{id}", by_id)
-        .route("/accounts/{uuid}", by_uuid)
-        .route("/apps/silicon-stream/users", users)
+        .route("/v1/oauth/introspect", introspect)
+        .route("/v1/oauth/token", post(sign_in))
+        .route("/v1/oauth/revoke", post(|| async { StatusCode::OK }))
+        .route("/v1/proofs/{kind}", post(proof))
+        .route("/v1/accounts/by-id/{id}", by_id)
+        .route("/v1/accounts/{uuid}", by_uuid)
+        .route("/v1/apps/silicon-stream/users", users)
         .with_state(inner)
 }
 
@@ -312,20 +313,20 @@ fn organizations() -> Router {
         }))
         .into_response()
     });
-    Router::new().route("/integrations/silicon-stream/me", me)
+    Router::new().route("/v1/integrations/silicon-stream/me", me)
 }
 
 // ---- Contacts ----------------------------------------------------------------------------
 
 fn contacts(inner: Arc<Inner>) -> Router {
     Router::new()
-        .route("/contacts", get(list_contacts).post(save_contact))
+        .route("/v1/contacts", get(list_contacts).post(save_contact))
         .route(
-            "/contacts/{uuid}",
+            "/v1/contacts/{uuid}",
             get(one_contact).delete(remove_contact),
         )
-        .route("/lookup", get(look_up))
-        .route("/photos/{id}", get(photo))
+        .route("/v1/lookup", get(look_up))
+        .route("/v1/photos/{id}", get(photo))
         .with_state(inner)
 }
 
@@ -498,9 +499,9 @@ fn ting(inner: Arc<Inner>) -> Router {
         },
     );
     Router::new()
-        .route("/apps/silicon-stream/types", types)
-        .route("/subscriptions", subscriptions)
-        .route("/tings", tings)
+        .route("/v1/apps/silicon-stream/types", types)
+        .route("/v1/subscriptions", subscriptions)
+        .route("/v1/tings", tings)
         .with_state(inner)
 }
 

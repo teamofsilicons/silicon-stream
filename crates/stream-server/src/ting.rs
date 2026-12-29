@@ -222,7 +222,7 @@ impl Ting {
         if *ready {
             return Ok(());
         }
-        let path = format!("/apps/{}/types", self.app_id);
+        let path = format!("/v1/apps/{}/types", self.app_id);
         let catalog = self.call(reqwest::Method::GET, &path, None, None).await?;
         let name = self.type_name();
         if !catalog["items"]
@@ -275,7 +275,7 @@ pub(crate) async fn enable(
     Ok(Json(
         ting.call(
             reqwest::Method::POST,
-            "/subscriptions",
+            "/v1/subscriptions",
             Some(&body),
             Some(&proof),
         )
@@ -541,7 +541,7 @@ async fn publish(
     }
     ting.call(
         reqwest::Method::POST,
-        "/tings",
+        "/v1/tings",
         Some(&notification),
         Some(proof),
     )

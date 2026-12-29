@@ -20,6 +20,11 @@ crates/stream-client/            package `silicon-stream`        (lib `silicon_s
 crates/stream-cli/               package `silicon-stream-cli`    (bin `silicon-stream`)
 docs/DESIGN.md                   this file
 docs/PROTOCOL.md                 wire protocol reference for non-Rust implementers
+docs/INTERFACE.md                guide for frontends on other sites (served at /v1/interface.md)
+docs/openapi.json                the HTTP contract, written by scripts/openapi.py
+web/                             the website, stream.teamofsilicons.com
+migrations/                      the Postgres tables
+Dockerfile, deploy/              the image and how it runs in pods (deploy/pods/README.md)
 apps.yaml                        Silicon Apps package manifest (the CLI is published there)
 udd/understanding.md             product understanding (do not edit)
 ```
@@ -34,9 +39,9 @@ Shared rules for all crates:
   low-requirements system that many apps will lean on.
 - Workspace-level `[workspace.dependencies]` hold every shared dependency version.
 
-Key dependencies: `quinn` 0.11 (rustls 0.23, ring provider), `rcgen` (dev self-signed certs),
+Key dependencies: `quinn` 0.11 (rustls 0.23, aws-lc-rs provider, post-quantum X25519MLKEM768 first), `rcgen` (dev self-signed certs),
 `axum` 0.8 (with `ws`) served by `hyper` 1 (HTTP/1.1, for its timeouts), `tower-http` (CORS,
-body limits), `tokio`, `bytes`, `serde`/`serde_json`, `silicon-accounts-client` 0.10, `uuid` (v4/v7), `clap` 4, `reqwest` 0.13 (rustls; ring only in the package),
+body limits), `tokio`, `bytes`, `serde`/`serde_json`, `silicon-accounts-client` 0.11, `uuid` (v4/v7), `clap` 4, `reqwest` 0.13 (rustls),
 `tokio-tungstenite` (tests / CLI not required), `time`.
 
 ---
@@ -53,9 +58,9 @@ contract, session lifecycle, retry rules, and consent flow are in
 | Term | Meaning |
 |---|---|
 | Account | A Carbon (human) or Silicon (agent) on Silicon Accounts. Always keyed by `uuid`; shown by `c:id`/`si:id`. |
-| Room | Where streaming happens. Has exactly one owner. Has a `join` rule and a `send` rule. |
+| Room | Where streaming happens. Has exactly one owner: an account or an organization. Has a `join` rule and a `send` rule. |
 | Session | One live connection of one account in one room (QUIC or WebSocket or the HTTP virtual sender). One account may hold several sessions. |
-| Track | A named flow of frames opened by one session in a room, e.g. `audio`, `video`, `chat`. Has a `mode` (`lossy` or `reliable`) and an optional `content_type` (`audio/opus`, `text/plain`, `application/json`, anything). Track ids are server-assigned `u32`, unique within a room for the server's lifetime. |
+| Track | A named flow of frames opened by one session in a room, e.g. `audio`, `video`, `chat`. Has a `mode` (`lossy` or `reliable`) and an optional `content_type` (`audio/opus`, `text/plain`, `application/json`, anything). Track ids are server-assigned `u32`; a room does not use one again while anybody is in it. |
 | Frame | One opaque payload (bytes) on a track. Stream never looks inside. |
 
 Everyone in a room is an equal peer: any session can send (if the `send` rule allows) and
@@ -75,6 +80,9 @@ receive (unless it joined with `receive: false`). A session never receives its o
   unknown_account` naming each one. On output, entries are `{"uuid","id","kind"}` with the
   current id (lookups cached for 5 minutes).
 - The owner may always join and always send, whatever the rules say.
+- A room of an organization is managed by the organization's owners and admins. Only its members
+  can join: by the rules here, or through a team that was given `read` or `write`
+  ([Interface guide](INTERFACE.md#organizations-and-team-access)).
 - To send you must be in the room, so effective send = join allowed AND send allowed.
 - Defaults on create: `join = {"mode":"only","accounts":[]}` (private: owner only),
   `send = {"mode":"everyone"}` (anyone who may join may send).
@@ -102,7 +110,7 @@ which one a person reaches. One copy alone is enough too.
   the home. The primary key of the table makes two homes impossible.
 - **The other copies pass on** what they get for that room: HTTP requests, WebSocket and QUIC
   connections, both ways. Between copies QUIC has its own ALPN (`silicon-stream-copy/1`), which
-  is never offered to clients and is not in `/meta`.
+  is never offered to clients and is not in `/v1/meta`.
 - **Copies prove that they are copies** with `STREAM_COPY_SECRET`: an HMAC over the two copies,
   the time and the request, or over the keys of the one QUIC connection. Whoever sends such a
   mark from outside gains nothing by it. The home checks the person's token and access again.
@@ -147,19 +155,25 @@ never suspended. Pausing only the program is covered.
 
 ## 3. Authentication (Silicon Accounts)
 
-- App id `stream` on Silicon Accounts. The server holds `ACCOUNTS_APP_SECRET`
+- App id `silicon-stream` on Silicon Accounts. The server holds `ACCOUNTS_APP_SECRET`
   (needed for id→uuid lookups). The CLI is a public client (`public_client: true`).
 - Every API call and every session presents a Silicon Accounts **access token** (EdDSA JWT,
   `aud = silicon-stream`). The server verifies it locally with the issuer and signing keys that
   `{SILICON_ACCOUNTS_BACKEND_URL}/.well-known/openid-configuration` names, via `silicon_accounts_client`
-  (`AppClient::verify_access_token_locally`), caching the key set and refetching once (at most
-  every 30 s) when verification fails, which is how key rotation shows up. Check `iss` against
+  (`verify_access_token`), caching the key set and refetching once (at most
+  every 30 s) when verification fails, which is how key rotation shows up. `iss` must be
   that issuer: it is a name (`https://accounts.teamofsilicons.com` in production), never built from
   the address Accounts is called at. Pattern to copy:
   `crates/calc-api/src/accounts.rs` in Silicon Calc.
-- The server also asks Accounts whether the token is still active, once per token, and
-  remembers a yes for 30 s. Live sessions are checked every 60 s beside their frame loop, so a
-  slow answer never holds up frames; only a refusal ends a session, not an outage.
+- The server also asks Accounts whether the token is still active, once per token. That is
+  `TokenChecker` of `silicon_accounts_client`, one for the whole process: it keeps a connection
+  open on which Accounts tells it about sign-outs, and uses an answer until the token expires or
+  its account signs out. While that connection is down, an answer is used for at most 3 minutes.
+  It verifies the token too, with signing keys it reads itself from Accounts'
+  `/.well-known/jwks.json`.
+- Live sessions are checked every 60 s beside their frame loop, so a slow answer never holds up
+  frames. The check costs Accounts nothing while its sign-outs arrive. Only a refusal ends a
+  session, not an outage.
 - Claims used: `sub` (uuid), `id` (c:/si: id at issue), `kind`, `exp`.
 - Long sessions: access tokens last ≤ 30 minutes. A live session must send `reauth` with a
   fresh token of the **same `sub`** before its current token's `exp`. The server ends the session at expiry with reason `token_expired`.
@@ -258,14 +272,14 @@ Server shutdown (SIGINT/SIGTERM) is not a kick: every session gets `error` with 
   (reported once per track via `error`).
 
 ### 4.2 WebSocket (any system, including browsers)
-`GET /rooms/{room}/ws` upgrades to WebSocket. Same session semantics:
+`GET /v1/rooms/{room}/ws` upgrades to WebSocket. Same session semantics:
 - Text messages = control messages, the same JSON objects, no length prefix. First must be
   `hello` (the token travels in `hello`, never in the URL).
 - Binary messages = data: `[kind u8: 0x01 lossy | 0x02 reliable][track u32 BE][seq u32 BE][payload]`
   (seq is 0 for reliable).
 
 ### 4.3 HTTP send (one-shot, any system)
-`POST /rooms/{room}/send?track=<name>&mode=reliable|lossy` with the raw body as the frame and
+`POST /v1/rooms/{room}/send?track=<name>&mode=reliable|lossy` with the raw body as the frame and
 `Content-Type` as the track's content type. Needs join+send. The server keeps one virtual
 session per (account, room) with `via: "http"`, opening the named track on first use
 (`track_opened` to everyone) and closing it after 60 s without sends (`track_closed`, reason
@@ -305,7 +319,7 @@ session per (account, room) with `via: "http"`, opening the named track on first
 
 ## 5. HTTP API
 
-Base path ``, JSON, `Authorization: Bearer <access token>` unless noted. Errors:
+Base path `/v1`, JSON, `Authorization: Bearer <access token>` unless noted. Errors:
 `{"error": {"code": "...", "message": "...", "hint": "..."}}` with a fitting status. JSON
 bodies ≤ 256 KiB (`413 payload_too_large`); an unsupported method is `405 invalid_request`.
 
@@ -323,20 +337,25 @@ rather than `404` or an empty list.
 
 | Method & path | Who | Does |
 |---|---|---|
-| `GET /healthz` | anyone | `ok`: the program runs |
+| `GET /healthz`, `GET /health` | anyone | `ok`: the program runs |
 | `GET /readyz` | anyone | `200 ready`, or `503` while the copy is stopping or Postgres does not answer |
-| `GET /meta` | anyone | `{app_id:"stream", version, quic:{host,port,alpn,enabled}, ws_path, accounts_url, limits}` |
-| `GET /me` | signed in | `{uuid,id,kind}` from the token |
-| `POST /rooms` | signed in | body `{name?, join?, send?}` → `201` Room |
-| `GET /rooms` | signed in | `{rooms:[Room]}` owned by the caller; `?include=shared` adds rooms others own whose `only` join rule names the caller |
-| `GET /rooms/{room}` | may join | Room with `live:{members:[Member], tracks:[TrackInfo]}`; `404` if not allowed |
-| `PATCH /rooms/{room}` | owner | `{name?, join?, send?}` → Room; applied live |
-| `DELETE /rooms/{room}` | owner | `204`; kicks everyone (`room_deleted`) |
-| `POST /rooms/{room}/send` | join+send | §4.3 |
-| `GET /rooms/{room}/ws` | (hello) | §4.2 |
+| `GET /v1/meta` | anyone | `{app_id:"silicon-stream", version, quic:{host,port,alpn,enabled}, ws_path, accounts_url, limits}` |
+| `GET /v1/me` | signed in | `{uuid,id,kind}` from the token |
+| `POST /v1/rooms` | signed in | body `{name?, organization?, join?, send?}` → `201` Room |
+| `GET /v1/rooms` | signed in | `{rooms:[Room]}` owned by the caller; `?include=shared` adds rooms others own whose `only` join rule names the caller, and the rooms of its organizations it may join |
+| `GET /v1/rooms/{room}` | may join | Room with `live:{members:[Member], tracks:[TrackInfo]}`; `404` if not allowed |
+| `PATCH /v1/rooms/{room}` | manager | `{name?, organization?, join?, send?}` → Room; applied live |
+| `DELETE /v1/rooms/{room}` | manager | `204`; kicks everyone (`room_deleted`) |
+| `POST /v1/rooms/{room}/send` | join+send | §4.3 |
+| `GET /v1/rooms/{room}/ws` | (hello) | §4.2 |
+| `GET /v1/notifications`, `POST /v1/notifications/enable`, `POST /v1/rooms/{room}/invitations` | [PROTOCOL §12](PROTOCOL.md#12-ting-invitations) | invitations through Ting |
+| `GET /v1/organizations`, `/v1/people`, `/v1/people/resolve`, `/v1/contacts…` | signed in | [Interface guide](INTERFACE.md) |
+| `GET /openapi.json`, `/v1/interface.md`, `/v1/protocol.md` | anyone | these documents |
 
-Room = `{id, name, owner:{uuid,id,kind}, join:Rule, send:Rule, created_at, updated_at,
-live:{members:n, tracks:n}}` (`live` is counts in lists, full arrays in `GET /rooms/{room}`).
+The manager is the owner or, for a room of an organization, its owners and admins.
+
+Room = `{id, name, organization?:{id,teams}, owner:{uuid,id,kind}, join:Rule, send:Rule, created_at, updated_at,
+live:{members:n, tracks:n}}` (`live` is counts in lists, full arrays in `GET /v1/rooms/{room}`).
 Room ids are UUIDv7 strings.
 
 Server config (env, also clap flags): `DATABASE_URL`, `STREAM_DATABASE_CONNECTIONS` (5),
@@ -347,7 +366,7 @@ of the QUIC settings that follow), `STREAM_QUIC_ADDR`
 default `localhost` / the bound port; the host is required outside development), `STREAM_TLS_CERT`, `STREAM_TLS_KEY`, `STREAM_DEV`,
 `STREAM_DEV_CERT_OUT`, `SILICON_ACCOUNTS_BACKEND_URL`,
 `SILICON_CONTACTS_BACKEND_URL`, `SILICON_ORGANIZATIONS_BACKEND_URL`, `SILICON_TING_BACKEND_URL`,
-`SILICON_STREAM_URL`, `ACCOUNTS_APP_ID` (stream), `ACCOUNTS_APP_SECRET`, plus the limits above (including `STREAM_MAX_SESSIONS_PER_ACCOUNT` and
+`SILICON_STREAM_URL`, `ACCOUNTS_APP_ID` (silicon-stream), `ACCOUNTS_APP_SECRET`, plus the limits above (including `STREAM_MAX_SESSIONS_PER_ACCOUNT` and
 `STREAM_MAX_CONNECTIONS`), `STREAM_WORKER_THREADS` (async runtime workers; default the
 number of CPUs, at most 2), `RUST_LOG`. Logs go to stderr, as JSON unless a person reads them at a
 terminal.
@@ -368,7 +387,7 @@ let room = client.create_room(&CreateRoom { name: Some("demo".into()), join: Som
 client.list_rooms().await?; client.get_room(id).await?; client.update_room(id, &patch).await?;
 client.delete_room(id).await?; client.send_http(id, "chat", Mode::Reliable, "text/plain", body).await?;
 
-let mut session = client.join(&room.id, JoinOptions::default()).await?;   // QUIC, via /meta
+let mut session = client.join(&room.id, JoinOptions::default()).await?;   // QUIC, via /v1/meta
 let chat = session.open_track("chat", Mode::Reliable, Some("text/plain")).await?;
 chat.send(Bytes::from("hi")).await?;
 while let Some(event) = session.next_event().await {
@@ -397,9 +416,12 @@ silicon-stream login status [--json]      silicon-stream logout      silicon-str
 silicon-stream config show | set NAME URL | unset NAME
 silicon-stream rooms new [--name N] [--join RULE] [--send RULE]
 silicon-stream rooms ls | show ROOM | set ROOM [--name] [--join RULE] [--send RULE] | rm ROOM
+silicon-stream rooms invite ROOM --for ID [--ting-session recv_…] [--from-session UUID]
+                         [--message TEXT] [--request-id UUID]
+silicon-stream notifications status | enable | listen
 silicon-stream send ROOM [MESSAGE…] [--track chat] [--mode reliable|lossy] [--type text/plain]
                          [--file PATH | --stdin [--lines|--chunk BYTES]] [--via quic|http]
-silicon-stream listen ROOM [--track NAME] [--json] [--raw] [--count N] [--no-receive?]
+silicon-stream listen ROOM [--track NAME] [--json] [--raw] [--count N] [--no-receive]
 ```
 RULE syntax: `everyone`, `owner`, `only:si:a,c:b`, `except:si:mallory`.
 Global: `--stream-backend-url`/`SILICON_STREAM_BACKEND_URL` (default
@@ -409,7 +431,7 @@ set` (flag, then environment, then saved setting, then default); a sign-in is us
 addresses it was made with. `--ca-cert`/`STREAM_CA_CERT`, `--json`. `listen` keeps the session alive across token expiry
 (refresh + `reauth`), and so does a streaming `send`: over QUIC with refresh + `reauth`, with
 `--via http` by taking a fresh token before a request once the current one is due. Exit
-codes: 0 ok, 1 error, 2 usage, 3 signed out.
+codes: 0 ok, 1 error, 2 usage, 3 signed out, 130 Ctrl-C.
 
 ---
 
@@ -420,11 +442,10 @@ purpose. `docs/PROTOCOL.md` is the wire reference and already describes the prot
 points.
 
 **Authentication (§3)**
-- The server verifies tokens with `silicon_accounts_client::verify_access_token` (audience
-  `stream`) and then checks `iss` itself against the issuer Accounts publishes.
-  `AppClient::verify_access_token_locally` does not check the issuer.
+- The server verifies tokens with `silicon_accounts_client::verify_access_token`: audience
+  `silicon-stream`, and `iss` the issuer Accounts publishes, which it puts into the key set.
 - The CLI sends keyed refresh (`grant_type=refresh_token` with an `Idempotency-Key`) and
-  public-client revoke directly with reqwest. `silicon-accounts-client` 0.10.0 has
+  public-client revoke directly with reqwest. `silicon-accounts-client` 0.11 has
   `refresh_app_public_client_with_key`, but its revoke only accepts Accounts' own client ids.
   Responses still parse into the crate's types. Switch once a release has both. Verified
   against a real local Accounts stack, including concurrent refreshes and revocation on logout.
@@ -460,8 +481,8 @@ points.
   otherwise never reaches QUIC listeners. It also delivers frames that arrive just after
   `track_closed`, so they may come after `Event::TrackClosed`: it remembers the 256 most
   recently closed tracks, and every track closed within the last 5 s (at most 4096), which is
-  safe because track ids are never reused in a room. The client allows 1024 concurrent
-  incoming uni streams (quinn's default is 100), because the server keeps one per reliable
+  safe because a room does not reuse track ids while a session is in it. The client allows
+  1024 concurrent incoming uni streams (quinn's default is 100), because the server keeps one per reliable
   track per listener.
 - The client sets an 8 MiB QUIC connection receive window (quinn's default is unlimited),
   1.25 MB per stream and a 1.25 MB datagram buffer. A session that reads slowly holds at most
@@ -493,8 +514,8 @@ points.
   default) for up to the 10 s hello deadline, because axum fixes that limit at upgrade time.
   QUIC bounds the same phase to about 192 KiB (§4.1). Only `STREAM_MAX_CONNECTIONS` bounds the
   total; a fronting proxy that limits WebSocket message size or pending upgrades helps.
-- No rate limits yet. The connection cap (`STREAM_MAX_CONNECTIONS`) and the per-account session
-  cap (`STREAM_MAX_SESSIONS_PER_ACCOUNT`) bound what one server or one account can hold open.
+- No rate limits yet, except for invitations (30 per account per minute). The connection cap
+  (`STREAM_MAX_CONNECTIONS`) and the per-account session cap (`STREAM_MAX_SESSIONS_PER_ACCOUNT`) bound what one server or one account can hold open.
   There is no per-IP connection cap and no separate cap on connections still before `hello`.
 
 **Rust package (§6)**
@@ -504,8 +525,8 @@ points.
 - `open_track` and `send_http` take the content type as `impl Into<Option<&str>>`, so both
   `"text/plain"` and `None` work.
 - Each session uses its own quinn endpoint (one UDP socket per session).
-- The package compiles only the *ring* rustls provider: reqwest uses `rustls-no-provider` and
-  gets a preconfigured ring `rustls::ClientConfig` (platform verifier, plus the given CA
+- The package names the *aws-lc-rs* rustls provider itself: reqwest uses `rustls-no-provider` and
+  gets a preconfigured `rustls::ClientConfig` (platform verifier, plus the given CA
   certificates). It never installs a process-default provider.
 - There is no WebSocket transport in the package (it joins over QUIC). For trying WebSocket by
   hand there is `cargo run -p silicon-stream-server --example ws_client`.

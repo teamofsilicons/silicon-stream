@@ -210,20 +210,20 @@ fn tokens(inner: &Inner, user: &'static User) -> Value {
 
 fn router(state: Arc<Inner>) -> Router {
     Router::new()
-        .route("/oauth/introspect", axum::routing::post(|headers: HeaderMap, axum::Form(body): axum::Form<std::collections::HashMap<String,String>>| async move {
+        .route("/v1/oauth/introspect", axum::routing::post(|headers: HeaderMap, axum::Form(body): axum::Form<std::collections::HashMap<String,String>>| async move {
                 assert!(app_auth_ok(&headers));
 
                 let claims: Value = body.get("token").and_then(|t| t.split('.').nth(1))
                     .and_then(|p| URL_SAFE_NO_PAD.decode(p).ok())
                     .and_then(|p| serde_json::from_slice(&p).ok()).unwrap_or(Value::Null);
-                Json(json!({"active": claims["sub"].is_string(), "sub":claims["sub"], "client_id":claims["aud"], "token_type":"access_token"}))
+                Json(json!({"active": claims["sub"].is_string(), "sub":claims["sub"], "client_id":claims["aud"], "token_type":"access_token", "exp":claims["exp"]}))
             }))
             .route(
             "/.well-known/openid-configuration",
             get(|State(s): State<Arc<Inner>>| async move {
                 let me = s.url.lock().unwrap().clone();
                 Json(json!({"issuer": ISSUER, "authorization_endpoint": format!("{ISSUER}/authorize"),
-                            "token_endpoint": format!("{me}/oauth/token"),
+                            "token_endpoint": format!("{me}/v1/oauth/token"),
                             "jwks_uri": format!("{me}/.well-known/jwks.json")}))
             }),
         )
@@ -231,13 +231,13 @@ fn router(state: Arc<Inner>) -> Router {
             "/.well-known/jwks.json",
             get(|State(s): State<Arc<Inner>>| async move { Json(s.jwks.clone()) }),
         )
-        .route("/accounts/by-id/{id}", get(lookup_by_id))
-        .route("/accounts/{uuid}", get(lookup))
-        .route("/oauth/token", post(token))
-        .route("/oauth/revoke", post(revoke))
-        .route("/device/authorize", post(device_authorize))
-        .route("/silicons/login", post(silicon_login))
-        .route("/me/short-lived-tokens", post(short_lived_token))
+        .route("/v1/accounts/by-id/{id}", get(lookup_by_id))
+        .route("/v1/accounts/{uuid}", get(lookup))
+        .route("/v1/oauth/token", post(token))
+        .route("/v1/oauth/revoke", post(revoke))
+        .route("/v1/device/authorize", post(device_authorize))
+        .route("/v1/silicons/login", post(silicon_login))
+        .route("/v1/me/short-lived-tokens", post(short_lived_token))
         .with_state(state)
 }
 

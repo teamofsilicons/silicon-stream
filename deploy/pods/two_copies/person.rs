@@ -369,7 +369,7 @@ pub async fn hello_ws(
     room: Uuid,
     door: Door,
 ) -> Result<Socket, String> {
-    let url = format!("{}/rooms/{room}/ws", door.ws());
+    let url = format!("{}/v1/rooms/{room}/ws", door.ws());
     let (mut socket, _) = tokio_tungstenite::connect_async(url)
         .await
         .map_err(|e| e.to_string())?;

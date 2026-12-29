@@ -19,7 +19,7 @@ silicon-ting-client = { workspace = true, optional = true }
 silicon-stream-proto.workspace = true
 bytes.workspace = true
 quinn.workspace = true
-# ring only: the package hands reqwest its own rustls config (src/tls.rs), so no aws-lc-rs.
+# The package hands reqwest its own rustls config (src/tls.rs).
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
 rustls.workspace = true
 rustls-platform-verifier.workspace = true

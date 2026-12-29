@@ -28,7 +28,7 @@ Contents
 
 ---
 
-The [Interface guide](https://backend.stream.teamofsilicons.com/interface.md) covers organization ownership, team permissions, Contacts, invitations and the public API contract.
+The [Interface guide](https://backend.stream.teamofsilicons.com/v1/interface.md) covers organization ownership, team permissions, Contacts, invitations and the public API contract.
 
 ## 1. Conventions
 
@@ -43,8 +43,9 @@ The [Interface guide](https://backend.stream.teamofsilicons.com/interface.md) co
   case-insensitive, lowercase on output, and can change; always key by uuid.
 - **Timestamps** are RFC 3339 in UTC, e.g. `2026-10-31T12:00:00Z`. They may carry a fraction
   of a second (`2026-10-31T12:00:00.25Z`).
-- **Track ids** are `u32`, assigned by the server, unique within a room for the server's
-  lifetime (never reused while it runs). **Seq** numbers are `u32` and wrap. `req` is `u32`.
+- **Track ids** are `u32`, assigned by the server. A room does not use one again while anybody
+  is in it. They can start again at 1 once the room was empty, moved to another copy of the
+  server, or the server restarted. **Seq** numbers are `u32` and wrap. `req` is `u32`.
   The ping counter `n` is a `u64`; keep it below 2^53 if JavaScript peers are involved.
 
 Examples use these values:
@@ -64,10 +65,12 @@ Accounts access token** for the app `silicon-stream`: an EdDSA (Ed25519) JWT wit
 lasting at most 30 minutes. The server verifies it locally against
 the issuer and keys named in `{accounts_url}/.well-known/openid-configuration`, and uses the claims
 `sub` (account uuid), `id`, `kind` and `exp`. It also asks Accounts whether the token is still active (app-token introspection:
-active access token, matching client and subject) and remembers a yes for 30 s, so a token
-revoked early can still work for that long. A live session is checked again every 60 s and is
-`kicked` `unauthorized` once Accounts refuses its token, at most 90 s after it was revoked. When
-Accounts cannot be asked, the session goes on until its token expires.
+active access token, matching client and subject), once per token. From then on Accounts tells the
+server when somebody signs out, normally within a second. While that news cannot arrive, the server
+uses an answer for at most 3 minutes, so a token revoked early can still work for that long. A live
+session is checked again every 60 s and is `kicked` `unauthorized` once its token was revoked:
+normally about a minute later at most, and 4 minutes later at most. When Accounts cannot be asked,
+the session goes on until its token expires.
 
 How to get one (see the Silicon Accounts documentation for the calls):
 
@@ -83,7 +86,7 @@ Where it goes:
 - QUIC and WebSocket sessions: the `token` field of `hello`, never the URL. Before the token's
   `exp`, send `reauth` with a fresh token of the **same account** (`sub`). Sessions close at expiry with `token_expired`.
 
-The `accounts_url` to use is in `GET /meta`. It is the address of the Accounts service, not the `iss` in its tokens.
+The `accounts_url` to use is in `GET /v1/meta`. It is the address of the Accounts service, not the `iss` in its tokens.
 
 ## 3. Rules
 
@@ -96,6 +99,9 @@ A room has a `join` rule (who may join) and a `send` rule (who may send). Each i
 | `except` | everyone except the listed accounts |
 
 - The owner may always join and always send, whatever the rules say.
+- A room can belong to an organization. Then its owners and admins manage it, only its members
+  can join, and teams can be let in next to these two rules: see the
+  [Interface guide](https://backend.stream.teamofsilicons.com/v1/interface.md).
 - Sending needs both: effective send = join allowed AND send allowed.
 - Defaults on create: `join` = owner only, `send` = everyone.
 - Lists hold at most 1000 accounts. A missing `accounts` reads as `[]`; `accounts` on
@@ -153,20 +159,26 @@ Base URL: the API URL (default `https://backend.stream.teamofsilicons.com`). JSO
 
 | method & path | who | request | success |
 |---|---|---|---|
-| `GET /healthz` | anyone | | `200`, text `ok` |
-| `GET /meta` | anyone | | `200` [Meta](#meta) |
-| `GET /me` | signed in | | `200` [AccountRef](#me) |
-| `POST /rooms` | signed in | [CreateRoom](#create-a-room) | `201` [Room](#room) |
-| `GET /rooms` | signed in | `?include=shared` (optional) | `200` `{"rooms":[Room]}`: rooms the caller owns; with `include=shared`, then the rooms shared with it |
-| `GET /rooms/{room}` | may join | | `200` Room with full `live` |
-| `PATCH /rooms/{room}` | owner | [UpdateRoom](#update-a-room) | `200` Room; applied live |
-| `DELETE /rooms/{room}` | owner | | `204`; every session is kicked (`room_deleted`) |
-| `POST /rooms/{room}/send` | join + send | raw frame | `202` [SendReceipt](#9-http-send) |
-| `GET /rooms/{room}/ws` | (token in `hello`) | WebSocket upgrade | `101`, [§8](#8-websocket-transport) |
+| `GET /healthz`, `GET /health` | anyone | | `200`, text `ok`: the program runs |
+| `GET /readyz` | anyone | | `200`, text `ready`; `503`, text `not ready`, while the server stops or can't reach its database |
+| `GET /v1/meta` | anyone | | `200` [Meta](#meta) |
+| `GET /v1/me` | signed in | | `200` [AccountRef](#me) |
+| `POST /v1/rooms` | signed in | [CreateRoom](#create-a-room) | `201` [Room](#room) |
+| `GET /v1/rooms` | signed in | `?include=shared` (optional) | `200` `{"rooms":[Room]}`: rooms the caller owns; with `include=shared`, then the rooms shared with it |
+| `GET /v1/rooms/{room}` | may join | | `200` Room with full `live` |
+| `PATCH /v1/rooms/{room}` | manager | [UpdateRoom](#update-a-room) | `200` Room; applied live |
+| `DELETE /v1/rooms/{room}` | manager | | `204`; every session is kicked (`room_deleted`) |
+| `POST /v1/rooms/{room}/send` | join + send | raw frame | `202` [SendReceipt](#9-http-send) |
+| `GET /v1/rooms/{room}/ws` | (token in `hello`) | WebSocket upgrade | `101`, [§8](#8-websocket-transport) |
+
+The **manager** of a room is its owner or, when it belongs to an organization, the organization's
+owners and admins. Invitations are in [§12](#12-ting-invitations). The calls for people, contacts and
+organizations are in the [Interface guide](https://backend.stream.teamofsilicons.com/v1/interface.md),
+and `GET /openapi.json` describes every call.
 
 A room the caller may not join answers `404 not_found`, exactly like a room that does not exist.
 
-- JSON request bodies (`POST /rooms`, `PATCH /rooms/{room}`) are at most 256 KiB
+- JSON request bodies (`POST /v1/rooms`, `PATCH /v1/rooms/{room}`) are at most 256 KiB
   (262144 bytes); a bigger one answers `413 payload_too_large`.
 - A method a path does not support answers `405 invalid_request`.
 - The server speaks **HTTP/1.1** (WebSocket upgrades included; no HTTP/2). A request head must
@@ -205,18 +217,18 @@ Every error has this body and a fitting status (codes in [§11](#11-error-codes-
 
 ### Meta
 
-`GET /meta` tells a client where everything is. `ws_path` is a template: replace `{room}`.
+`GET /v1/meta` tells a client where everything is. `ws_path` is a template: replace `{room}`.
 `quic.host` is also the TLS server name to use. With `quic.enabled: false` the server takes no
 QUIC, and the host is a name that never resolves: use the WebSocket. An answer without `enabled`
 comes from an older server, which takes QUIC.
 
 ```json Meta
-{"app_id":"silicon-stream","version":"0.1.0","quic":{"host":"backend.stream.teamofsilicons.com","port":443,"alpn":"silicon-stream/1","enabled":true},"ws_path":"/rooms/{room}/ws","accounts_url":"https://backend.accounts.teamofsilicons.com","limits":{"max_frame_bytes":1048576,"max_tracks_per_session":32,"max_members":256,"max_rooms_per_owner":200}}
+{"app_id":"silicon-stream","version":"0.1.1","quic":{"host":"quic.stream.teamofsilicons.com","port":443,"alpn":"silicon-stream/1","enabled":true},"ws_path":"/v1/rooms/{room}/ws","accounts_url":"https://backend.accounts.teamofsilicons.com","limits":{"max_frame_bytes":1048576,"max_tracks_per_session":32,"max_members":256,"max_rooms_per_owner":200}}
 ```
 
 ### Me
 
-`GET /me` returns the token's account (an AccountRef):
+`GET /v1/me` returns the token's account (an AccountRef):
 
 ```json AccountRef
 {"uuid":"550e8400-e29b-41d4-a716-446655440000","id":"si:alice","kind":"silicon"}
@@ -224,8 +236,10 @@ comes from an older server, which takes QUIC.
 
 ### Create a room
 
-`POST /rooms`. Every field is optional: `name` defaults to `""` (unnamed, at most 100
-characters, no control characters), `join` to owner only, `send` to everyone.
+`POST /v1/rooms`. Every field is optional: `name` defaults to `""` (unnamed, at most 100
+characters, no control characters), `join` to owner only, `send` to everyone. With
+`"organization":{"id":…,"teams":{TEAM_ID:"read"|"write"}}` the room belongs to that organization;
+only its owners and admins can create one.
 
 ```json CreateRoom
 {"name":"demo","join":{"mode":"only","accounts":["c:bob"]},"send":{"mode":"everyone"}}
@@ -238,34 +252,37 @@ characters, no control characters), `join` to owner only, `send` to everyone.
 ### Room
 
 `id`, `name`, `owner`, `join` and `send` (output form), `created_at`, `updated_at` (last
-configuration change) and `live`. In `POST`/`PATCH` replies, `GET /rooms` and
-`welcome`, `live` holds counts:
+configuration change) and `live`. A room of an organization also has `organization` (`id`,
+`teams`), and its `owner` is the account that created it. In `POST`/`PATCH` replies,
+`GET /v1/rooms` and `welcome`, `live` holds counts:
 
 ```json Room
 {"id":"0192f3a0-7c41-7d2e-9a8b-3c4d5e6f7a8b","name":"demo","owner":{"uuid":"550e8400-e29b-41d4-a716-446655440000","id":"si:alice","kind":"silicon"},"join":{"mode":"only","accounts":[{"uuid":"6f1c2a7e-3b9d-4c55-9e1a-2d4f8b7c6a01","id":"c:bob","kind":"carbon"}]},"send":{"mode":"everyone"},"created_at":"2026-10-31T12:00:00Z","updated_at":"2026-10-31T12:00:00Z","live":{"members":0,"tracks":0}}
 ```
 
-In `GET /rooms/{room}`, `live` holds the [members](#member) and [tracks](#trackinfo):
+In `GET /v1/rooms/{room}`, `live` holds the [members](#member) and [tracks](#trackinfo):
 
 ```json Room
 {"id":"0192f3a0-7c41-7d2e-9a8b-3c4d5e6f7a8b","name":"demo","owner":{"uuid":"550e8400-e29b-41d4-a716-446655440000","id":"si:alice","kind":"silicon"},"join":{"mode":"everyone"},"send":{"mode":"everyone"},"created_at":"2026-10-31T12:00:00Z","updated_at":"2026-10-31T12:05:00Z","live":{"members":[{"session":"0192f3a1-0000-7000-8000-00000000a11c","uuid":"550e8400-e29b-41d4-a716-446655440000","id":"si:alice","kind":"silicon","can_send":true,"receive":true,"via":"quic"}],"tracks":[{"id":1,"name":"chat","mode":"reliable","content_type":"text/plain","session":"0192f3a1-0000-7000-8000-00000000a11c","sender":{"uuid":"550e8400-e29b-41d4-a716-446655440000","id":"si:alice","kind":"silicon"},"via":"quic"}]}}
 ```
 
-`GET /rooms`:
+`GET /v1/rooms`:
 
 ```json RoomList
 {"rooms":[]}
 ```
 
-`GET /rooms?include=shared` lists the rooms the caller owns (oldest first), then the rooms
+`GET /v1/rooms?include=shared` lists the rooms the caller owns (oldest first), then the rooms
 **shared with it**, oldest first: rooms someone else owns whose `join` rule is `only` and names
-the caller. Rooms open to everyone (`everyone`, `except`) are never listed, since being let in
-is not being invited; join them by id. Any other `include` value answers `400 invalid_request`.
+the caller. The rooms of the caller's organizations that it may join come last. Other rooms open
+to everyone (`everyone`, `except`) are never listed, since being let in is not being invited;
+join them by id. Any other `include` value answers `400 invalid_request`.
 
 ### Update a room
 
-`PATCH /rooms/{room}`, owner only. Absent fields stay as they are; `"name":""` clears the
-name. The reply is the Room (counts). Rule changes apply live ([§3](#3-rules)).
+`PATCH /v1/rooms/{room}`, manager only. Absent fields stay as they are; `"name":""` clears the
+name. `organization` replaces the team permissions; its `id` can't change
+(`ownership_immutable`). The reply is the Room (counts). Rule changes apply live ([§3](#3-rules)).
 
 ```json UpdateRoom
 {"join":{"mode":"everyone"}}
@@ -686,9 +703,10 @@ leaked), `room_full` (the room has `max_members` sessions, or holds too much for
 sessions). A first message other than `hello`, a second `hello`, or no `hello` within 10 s is
 `protocol_error`.
 
-While live, the server may at any time send `kicked` with `access_removed` (join rule changed),
-`room_deleted`, `token_expired` (no good `reauth` within 30 s after `exp`) or `too_slow` (the
-reliable queue or the control queue overflowed, or no stream credit came for 10 s).
+While live, the server may at any time send `kicked` with `access_removed` (no longer let in),
+`room_deleted`, `token_expired` (no good `reauth` before `exp`), `unauthorized` (Accounts refused
+the token at the check every 60 s, or organization access could not be confirmed) or `too_slow`
+(the reliable queue or the control queue overflowed, or no stream credit came for 10 s).
 
 A session never receives its own frames.
 
@@ -704,7 +722,7 @@ is lost, like everything that is sent while you are not connected.
 
 ## 8. WebSocket transport
 
-For systems without QUIC (browsers included): `GET {api_url}/rooms/{room}/ws`, upgraded to a
+For systems without QUIC (browsers included): `GET {api_url}/v1/rooms/{room}/ws`, upgraded to a
 WebSocket (`wss://` in production). The session semantics are those of QUIC:
 
 - **Text messages** are control messages: the same JSON objects, one per message, no length
@@ -749,7 +767,7 @@ connections open, the upgrade request answers `503 server_busy` instead.
 For one-shot senders (scripts, webhooks, systems without QUIC or WebSockets):
 
 ```
-POST /rooms/{room}/send?track=<name>&mode=reliable|lossy
+POST /v1/rooms/{room}/send?track=<name>&mode=reliable|lossy
 Authorization: Bearer <token>
 Content-Type: text/plain
 
@@ -782,7 +800,7 @@ Content-Type: text/plain
 | name | value | notes |
 |---|---|---|
 | ALPN | `silicon-stream/1` | protocol version 1 |
-| app id / token `aud` | `stream` | |
+| app id / token `aud` | `silicon-stream` | |
 | control message, client → server | ≤ 65536 bytes (64 KiB) of JSON | QUIC prefix not counted |
 | control message, server → client | ≤ 4194304 bytes (4 MiB) of JSON | a whole `welcome` always fits |
 | JSON request body (HTTP) | ≤ 262144 bytes (256 KiB) | `413 payload_too_large` |
@@ -791,8 +809,8 @@ Content-Type: text/plain
 | plain HTTP connections per server | 10000 | fixed; beyond it `503 server_busy` and close |
 | `max_frame_bytes` | 1048576 (1 MiB) default | server config; read `welcome.limits` |
 | `max_tracks_per_session` | 32 default | server config |
-| `max_members` | 256 sessions per room default | server config, `GET /meta` |
-| `max_rooms_per_owner` | 200 default | server config, `GET /meta` |
+| `max_members` | 256 sessions per room default | server config, `GET /v1/meta` |
+| `max_rooms_per_owner` | 200 default | per account or organization; server config, `GET /v1/meta` |
 | sessions per account | 200 live sessions default | server config (`STREAM_MAX_SESSIONS_PER_ACCOUNT`); `kicked` / `409` `too_many_sessions` |
 | connections per server | 10000 QUIC + WebSocket default | server config (`STREAM_MAX_CONNECTIONS`); QUIC `CONNECTION_REFUSED`, WebSocket `503 server_busy` |
 | reliable tracks per room | 512 open at a time | fixed; `too_many_tracks` |
@@ -824,7 +842,7 @@ HTTP errors (`{"error":{"code":…}}`) and control `error` messages use these co
 | code | where | HTTP status | meaning |
 |---|---|---|---|
 | `unauthorized` | HTTP | 401 | missing, malformed, expired or otherwise invalid token |
-| `forbidden` | HTTP | 403 | allowed to see the room but not to do this (e.g. not the owner) |
+| `forbidden` | HTTP | 403 | allowed to see the room but not to do this (e.g. not its manager) |
 | `not_found` | HTTP | 404 | no such room, or a room the caller may not join |
 | `invalid_request` | HTTP | 400, 405, 408 | malformed body or query (e.g. missing `track`, bad `mode`); 405: method not supported on the path; 408: the request body did not arrive within 30 s |
 | `invalid_room_name` | HTTP | 400 | room name too long or with control characters |
@@ -853,20 +871,26 @@ HTTP errors (`{"error":{"code":…}}`) and control `error` messages use these co
 | `invalid_message` | control | | a control message is not valid (usually followed by `kicked`) |
 | `server_shutdown` | both | 503 | the server is stopping. Control: the connection closes next (code 0 / 1001); connect again. HTTP: a room call changed nothing; try again in a moment |
 
+Calls about organizations also answer `organization_manager_required` (403), `invalid_team` (422),
+`ownership_immutable` (400), `organization_session_ended` (401: renew the token) and
+`organizations_unavailable` (503). Calls about contacts answer `contacts_access_denied` (403) and
+`contacts_unavailable` (503), or the code Silicon Contacts gave. Invitations have their own
+codes in [§12](#12-ting-invitations).
+
 Clients must treat unknown codes like any other error.
 
 ### `kicked.reason`
 
 | reason | when |
 |---|---|
-| `access_removed` | the join rule changed and no longer lets this account in |
-| `room_deleted` | the owner deleted the room |
-| `token_expired` | no good `reauth` within 30 s after the token's `exp` |
+| `access_removed` | the join rule, the team permissions or the organization membership changed, and this account is no longer let in |
+| `room_deleted` | the room was deleted |
+| `token_expired` | no good `reauth` before the token's `exp` |
 | `too_slow` | the session did not keep up: its reliable queue (8 MiB) or its control queue (1024 messages) overflowed, or it gave no stream credit for a new reliable stream within 10 s |
 | `protocol_error` | broken framing or messages, no `hello` in time, second `hello` |
 | `room_full` | `hello` into a room with `max_members` sessions, or one that holds too much for one `welcome` (4 MiB) |
 | `too_many_sessions` | `hello` from an account with `STREAM_MAX_SESSIONS_PER_ACCOUNT` live sessions |
-| `unauthorized` | `hello` token missing, invalid or expired |
+| `unauthorized` | `hello` token missing, invalid or expired; later, Accounts refused the token at the check every 60 s; or organization access could not be confirmed |
 | `not_found` | `hello` for no such room, or a room this account may not join |
 
 ### `track_closed.reason`
@@ -887,9 +911,9 @@ They do not change room rules, reserve a place, acknowledge joining, or cause au
 
 | Route | Authority | Result |
 | --- | --- | --- |
-| `GET /notifications` | public | `{enabled, ting_api_url, app_id, invitation_type}` |
-| `POST /notifications/enable` | signed-in recipient | Registers **this caller** for notifications with a delegated Accounts proof; body cannot select another account. |
-| `POST /rooms/{room}/invitations` | room owner | `{request_id, notification}`; `notification` preserves Ting's receipt, including blocked/silent status. |
+| `GET /v1/notifications` | public | `{enabled, ting_api_url, app_id, invitation_type}` |
+| `POST /v1/notifications/enable` | signed-in recipient | Registers **this caller** for notifications with a delegated Accounts proof; body cannot select another account. |
+| `POST /v1/rooms/{room}/invitations` | room manager ([§4](#4-http-api)) | `{request_id, notification}`; `notification` preserves Ting's receipt, including blocked/silent status. For a team it is `{status, recipients}`: `complete` or `partial`, and one receipt or error per member. |
 
 Invitation body (unknown fields are rejected):
 
@@ -901,7 +925,9 @@ Invitation body (unknown fields are rejected):
   answer. The downstream idempotency key includes sender UUID, room UUID, and this ID. Room
   renames do not change the notification bytes. A changed payload with the same key conflicts.
 - `recipient`: required account UUID or canonical ID. Resolved through Accounts and required
-  to pass the room's current join rule. Prefer UUIDs for retries across handle changes.
+  to be allowed to join the room now. Prefer UUIDs for retries across handle changes. In a room
+  of an organization, `team:ORG/TEAM` invites the current members of a team that has a
+  permission there, except the caller, and without `ting_session_id`.
 - `ting_session_id`: optional **Ting** receiver address (`recv_…`), not a Stream UUID.
   Omitting it notifies the account. Including it requires Ting to verify that exact live
   receiver belongs to the recipient; a lost/mismatched receiver never triggers a fallback.
@@ -917,18 +943,20 @@ The notification type is `<ACCOUNTS_APP_ID>.roomInvitation` (production:
 room name, or access-grant credentials are included. Applications should use their configured
 Stream server to inspect the room, rather than treating a supplied link as a trusted API URL.
 
-The owner, recipient join permission, and optional source session are checked before any
+The manager, recipient join permission, and optional source session are checked before any
 publishing work and again after upstream authorization. Joining always checks access afresh:
-permission may be revoked after an invitation was accepted. Concurrent incoming notification
-operations are capped at 8, with at most 30 operations per account per minute (bounded local
-rate cache). Notification failure does not close any Stream room/session.
+permission may be revoked after an invitation was accepted. A copy of the server runs at most 8
+notification operations at once, and an account may start 30 per minute over all copies.
+Notification failure does not close any Stream room/session.
 
-Errors: existing `unauthorized`, `not_found`, and `forbidden`; `invalid_invitation` (400),
-`unknown_account` (422), `recipient_cannot_join` (403), `source_session_gone` (409),
+Errors: existing `unauthorized`, `not_found`, and `forbidden`; `invalid_invitation` and
+`invalid_recipient` (400), `unknown_account` and `invalid_team_invitation` (422),
+`recipient_cannot_join` (403), `source_session_gone` (409),
 `notification_rate_limit` (429), `notifications_unavailable` / `notifications_busy` (503).
 Ting rejections preserve their code with `ting_` prefixed; network/malformed answers use
-`ting_unavailable` (502). An uncertain answer can follow acceptance: retry unchanged, never
-generate a fresh request ID automatically. Ting acceptance does not mean delivered, read,
+`ting_unavailable` (502). Without a proof from Accounts for Ting the answer is
+`ting_authority_unavailable` or `ting_authority_invalid` (502).
+An uncertain answer can follow acceptance: retry unchanged, never generate a fresh request ID automatically. Ting acceptance does not mean delivered, read,
 or joined; observe room members or `member_joined` to confirm a join.
 
 ### Receiver lifecycle

@@ -337,7 +337,7 @@ async fn live_patch_kicks_and_revokes() {
         )
         .await
         .id;
-    let path = format!("/rooms/{room}");
+    let path = format!("/v1/rooms/{room}");
     let mut alice = t.quic(&ALICE, room).await;
     let mut bob = t.quic(&BOB, room).await;
     let mut carol = t.quic(&CAROL, room).await;
@@ -460,7 +460,7 @@ async fn delete_kicks_everyone() {
     let (status, _) = t
         .api(
             reqwest::Method::DELETE,
-            &format!("/rooms/{room}"),
+            &format!("/v1/rooms/{room}"),
             Some(&t.token(&ALICE)),
             None,
         )
@@ -542,10 +542,11 @@ async fn reauth_ping_and_token_expiry() {
     );
 
     // A token that expires: kicked after exp + grace, unless reauthed.
-    let short = t.accounts.mint(&CAROL, "silicon-stream", 1, ISSUER, "k1");
+    // (`exp` is in whole seconds, so this one is good for between one and two.)
+    let short = t.accounts.mint(&CAROL, "silicon-stream", 2, ISSUER, "k1");
     let mut carol = t.quic_hello(&short, room, true).await;
     carol.welcome();
-    let renewed = t.accounts.mint(&MALLORY, "silicon-stream", 1, ISSUER, "k1");
+    let renewed = t.accounts.mint(&MALLORY, "silicon-stream", 2, ISSUER, "k1");
     let mut mallory = t.quic_hello(&renewed, room, true).await;
     mallory.welcome();
     mallory
@@ -924,7 +925,7 @@ async fn hello_timeout() {
     assert!(is_kicked(&msg, KickReason::ProtocolError), "{msg:?}");
     // WebSocket: connected, silent.
     let url = format!(
-        "ws://{}/rooms/{room}/ws",
+        "ws://{}/v1/rooms/{room}/ws",
         t.base.trim_start_matches("http://")
     );
     let (ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
@@ -1155,7 +1156,7 @@ async fn a_hello_still_verifying_at_shutdown_gets_server_shutdown() {
     let (mut send, mut recv) = conn.open_bi().await.unwrap();
     write_control(&mut send, &hello).await.unwrap();
     let url = format!(
-        "ws://{}/rooms/{room}/ws",
+        "ws://{}/v1/rooms/{room}/ws",
         t.base.trim_start_matches("http://")
     );
     let (ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
@@ -1453,4 +1454,86 @@ async fn uni_streams_read_at_once_per_session_are_capped() {
         &b"after"[..]
     );
     t.stop().await;
+}
+
+/// Notes which key exchange was finished: quinn does not say what both sides agreed on.
+mod noted {
+    use std::sync::Mutex;
+
+    use rustls::crypto::aws_lc_rs::kx_group;
+    use rustls::crypto::{ActiveKeyExchange, SharedSecret, SupportedKxGroup};
+    use rustls::{Error, NamedGroup};
+
+    pub static AGREED: Mutex<Option<NamedGroup>> = Mutex::new(None);
+    pub static BOTH: [&dyn SupportedKxGroup; 2] =
+        [&Noted(kx_group::X25519MLKEM768), &Noted(kx_group::X25519)];
+
+    #[derive(Debug)]
+    struct Noted(&'static dyn SupportedKxGroup);
+
+    impl SupportedKxGroup for Noted {
+        fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
+            Ok(Box::new(Started(self.0.start()?)))
+        }
+
+        fn name(&self) -> NamedGroup {
+            self.0.name()
+        }
+    }
+
+    struct Started(Box<dyn ActiveKeyExchange>);
+
+    impl ActiveKeyExchange for Started {
+        fn complete(self: Box<Self>, theirs: &[u8]) -> Result<SharedSecret, Error> {
+            *AGREED.lock().unwrap() = Some(self.0.group());
+            self.0.complete(theirs)
+        }
+
+        fn hybrid_component(&self) -> Option<(NamedGroup, &[u8])> {
+            self.0.hybrid_component()
+        }
+
+        fn complete_hybrid_component(
+            self: Box<Self>,
+            theirs: &[u8],
+        ) -> Result<SharedSecret, Error> {
+            *AGREED.lock().unwrap() = self.0.hybrid_component().map(|(group, _)| group);
+            self.0.complete_hybrid_component(theirs)
+        }
+
+        fn pub_key(&self) -> &[u8] {
+            self.0.pub_key()
+        }
+
+        fn group(&self) -> NamedGroup {
+            self.0.group()
+        }
+    }
+}
+
+/// The client sends a key for both, so the choice is the server's. A client that knows only X25519,
+/// like the command lines up to 0.2.0, still connects.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_server_prefers_post_quantum_keys() {
+    use rustls::NamedGroup::{X25519, X25519MLKEM768};
+    let t = TestServer::start().await;
+    for (groups, expected) in [
+        (&noted::BOTH[..], X25519MLKEM768),
+        (&noted::BOTH[1..], X25519),
+    ] {
+        let provider = rustls::crypto::CryptoProvider {
+            kx_groups: groups.to_vec(),
+            ..rustls::crypto::aws_lc_rs::default_provider()
+        };
+        let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        endpoint.set_default_client_config(
+            t.quic_client_config_with(provider, silicon_stream_proto::ALPN),
+        );
+        endpoint
+            .connect(t.quic, "localhost")
+            .unwrap()
+            .await
+            .unwrap();
+        assert_eq!(*noted::AGREED.lock().unwrap(), Some(expected));
+    }
 }

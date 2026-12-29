@@ -73,7 +73,7 @@ fn relay(acts: &[Act]) -> Relay {
         runtime.block_on(async move {
             let key =
                 PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()));
-            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
             let mut tls = rustls::ServerConfig::builder_with_provider(provider)
                 .with_protocol_versions(&[&rustls::version::TLS13])
                 .unwrap()
@@ -92,7 +92,7 @@ fn relay(acts: &[Act]) -> Relay {
                 "limits": {"max_frame_bytes": 65536, "max_tracks_per_session": 32,
                            "max_members": 256, "max_rooms_per_owner": 200},
             });
-            let app = Router::new().route("/meta", get(move || async move { axum::Json(meta) }));
+            let app = Router::new().route("/v1/meta", get(move || async move { axum::Json(meta) }));
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             tx.send(format!("http://{}", listener.local_addr().unwrap()))
                 .unwrap();

@@ -2,12 +2,13 @@
  * Calls to the Silicon Accounts token endpoints with this app's credentials (HTTP Basic app_id:app_secret, server side
  * only): the code exchange at the end of a sign-in, refreshing, and revoking on sign-out.
  *
- * Refresh tokens rotate on every use, and presenting a used one revokes the whole sign-in (Accounts treats it as theft).
- * So refreshing is single-flight per refresh token in this process, and the answer is remembered for a minute: requests
- * the browser sent with the old cookie before the new one arrived get the same new tokens instead of presenting the
- * used refresh token again. Across server instances nothing is shared; see README.md (Refresh) for how the kit keeps
- * concurrent refreshes rare (the browser's session keeper refreshes ahead, one tab at a time).
+ * Refresh tokens rotate on every use, and presenting a used one revokes the whole sign-in (Accounts treats it as theft),
+ * unless it comes with the same `Idempotency-Key` as the first time: then Accounts answers with the same new tokens.
+ * Server instances share nothing but SESSION_SECRET, so each one makes that key from the refresh token and the secret.
+ * Within one process refreshing is also single-flight, and the answer is remembered for a minute: requests the browser
+ * sent with the old cookie before the new one arrived don't ask Accounts again.
  */
+import { createHmac } from "node:crypto";
 import { basicAuth, callbackUrl, serverEnv } from "./env";
 import { accountFrom, type StoredSession } from "./session";
 
@@ -33,7 +34,7 @@ async function tokenCall(form: Record<string, string>, headers: Record<string, s
   const env = serverEnv();
   let response: Response;
   try {
-    response = await fetch(`${env.accountsBackendUrl}/oauth/token`, {
+    response = await fetch(`${env.accountsBackendUrl}/v1/oauth/token`, {
       method: "POST",
       headers: { ...headers, Authorization: basicAuth(env), "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
       body: new URLSearchParams(form).toString(),
@@ -65,7 +66,7 @@ async function tokenCall(form: Record<string, string>, headers: Record<string, s
       ab: env.accountsBackendUrl,
       at: body.access_token,
       rt: body.refresh_token,
-      ae: now + Math.max(60, body.expires_in ?? 1800) * 1000,
+      ae: now + (body.expires_in ?? 1800) * 1000,
       re: Number.isFinite(refreshEnds) ? refreshEnds : previous?.re ?? now + NINE_HUNDRED_DAYS,
       scope: body.scope ?? previous?.scope ?? "profile",
       acct: account,
@@ -91,13 +92,39 @@ const memos: Map<string, RefreshMemo> = (shared.__siliconStreamRefreshes ??= new
 /** How long a finished refresh is remembered for requests still carrying the old refresh token. */
 export const REFRESH_MEMO_MS = 60_000;
 
+/**
+ * The `Idempotency-Key` of refreshing this token: the same in every server instance. Accounts gives the new tokens to
+ * whoever sends the used token with its key, so a refresh token alone must not be enough to work the key out.
+ */
+const refreshKey = (refreshToken: string) => createHmac("sha256", serverEnv().sessionSecret).update(`refresh key v1:${refreshToken}`).digest("hex");
+
+const REFRESH_ATTEMPTS = 3;
+
+async function keyedRefresh(session: StoredSession, headers: Record<string, string>): Promise<TokenResult> {
+  const keyed = { ...headers, "Idempotency-Key": refreshKey(session.rt) };
+  for (let attempt = 1; ; attempt++) {
+    const result = await tokenCall({ grant_type: "refresh_token", refresh_token: session.rt }, keyed, session);
+    // Another instance is refreshing it right now: a second later Accounts has the tokens for both.
+    if (result.ok || result.error !== "refresh_in_progress" || attempt === REFRESH_ATTEMPTS) return result;
+    await new Promise(resolve => setTimeout(resolve, 1_000));
+  }
+}
+
+async function rotate(session: StoredSession, headers: Record<string, string>): Promise<TokenResult> {
+  const result = await keyedRefresh(session, headers);
+  if (!result.ok || result.session.ae - Date.now() > 60_000) return result;
+  // The answer to an earlier refresh that never reached the browser: its access token has run out, its refresh token not.
+  const next = await keyedRefresh(result.session, headers);
+  return next.ok || signInEnded(next) ? next : result;
+}
+
 /** Rotates the refresh token (single-flight; see the module comment). */
 export function refreshSession(session: StoredSession, headers: Record<string, string>): Promise<TokenResult> {
   const now = Date.now();
   for (const [key, memo] of memos) if (memo.until < now) memos.delete(key);
   const existing = memos.get(session.rt);
   if (existing) return existing.promise;
-  const promise = tokenCall({ grant_type: "refresh_token", refresh_token: session.rt }, headers, session);
+  const promise = rotate(session, headers);
   const memo: RefreshMemo = { promise, until: now + 2 * REFRESH_MEMO_MS };
   memos.set(session.rt, memo);
   void promise.then(result => {
@@ -107,16 +134,18 @@ export function refreshSession(session: StoredSession, headers: Record<string, s
   return promise;
 }
 
+const ENDED = new Set(["invalid_grant", "invalid_client", "unauthorized_client", "refresh_superseded", "refresh_result_unavailable"]);
+
 /** Codes from the token endpoint that mean the sign-in is over (sign in again), as opposed to a passing failure. */
 export function signInEnded(result: Extract<TokenResult, { ok: false }>): boolean {
-  return result.error === "invalid_grant" || result.error === "invalid_client" || result.error === "unauthorized_client";
+  return ENDED.has(result.error);
 }
 
 /** Ends the sign-in at Silicon Accounts (best effort: the cookie is cleared either way). RFC 7009: 200 whatever happened. */
 export async function revokeSession(session: Pick<StoredSession, "rt">, headers: Record<string, string>): Promise<boolean> {
   const env = serverEnv();
   try {
-    const response = await fetch(`${env.accountsBackendUrl}/oauth/revoke`, {
+    const response = await fetch(`${env.accountsBackendUrl}/v1/oauth/revoke`, {
       method: "POST",
       headers: { ...headers, Authorization: basicAuth(env), "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
       body: new URLSearchParams({ token: session.rt }).toString(),

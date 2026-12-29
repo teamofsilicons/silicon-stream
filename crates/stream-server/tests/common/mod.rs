@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
@@ -90,6 +90,13 @@ struct FakeState {
     pub introspection: std::sync::Mutex<Option<Value>>,
     introspections: AtomicUsize,
     introspection_down: AtomicBool,
+    /// Accounts whose sign-ins ended.
+    signed_out: std::sync::Mutex<Vec<Uuid>>,
+    /// The open streams that tell about sign-outs, and whether new ones are refused.
+    feeds: std::sync::Mutex<Vec<mpsc::UnboundedSender<String>>>,
+    feed_down: AtomicBool,
+    /// How many acknowledgements arrived.
+    acknowledged: AtomicUsize,
     /// Published instead of the fake's own `jwks_uri`, when set.
     jwks_uri: std::sync::Mutex<Option<String>>,
     proofs: std::sync::Mutex<Vec<Value>>,
@@ -148,13 +155,17 @@ impl FakeAccounts {
             introspection: Default::default(),
             introspections: Default::default(),
             introspection_down: Default::default(),
+            signed_out: Default::default(),
+            feeds: Default::default(),
+            feed_down: Default::default(),
+            acknowledged: Default::default(),
             jwks_uri: Default::default(),
             jwks: std::sync::RwLock::new(Jwks::new(ISSUER, vec![Jwk::ed25519("k1", x)])),
             fetches: std::sync::atomic::AtomicUsize::new(0),
             jwks_delay_ms: std::sync::atomic::AtomicU64::new(0),
         });
         let app = Router::new()
-            .route("/oauth/introspect", axum::routing::post(|axum::extract::State(state): axum::extract::State<Arc<FakeState>>, headers: HeaderMap, axum::Form(body): axum::Form<std::collections::HashMap<String,String>>| async move {
+            .route("/v1/oauth/introspect", axum::routing::post(|axum::extract::State(state): axum::extract::State<Arc<FakeState>>, headers: HeaderMap, axum::Form(body): axum::Form<std::collections::HashMap<String,String>>| async move {
                 assert!(app_auth_ok(&headers));
                 state.introspections.fetch_add(1, Ordering::SeqCst);
                 if state.introspection_down.load(Ordering::SeqCst) { return Err(StatusCode::SERVICE_UNAVAILABLE); }
@@ -162,9 +173,33 @@ impl FakeAccounts {
                 let claims: Value = body.get("token").and_then(|t| t.split('.').nth(1))
                     .and_then(|p| URL_SAFE_NO_PAD.decode(p).ok())
                     .and_then(|p| serde_json::from_slice(&p).ok()).unwrap_or(Value::Null);
-                Ok(Json(json!({"active": claims["sub"].is_string(), "sub":claims["sub"], "client_id":claims["aud"], "token_type":"access_token"})))
+                let ended = state.signed_out.lock().unwrap().iter().any(|who| claims["sub"] == json!(who));
+                if ended { return Ok(Json(json!({"active":false}))); }
+                Ok(Json(json!({"active": claims["sub"].is_string(), "sub":claims["sub"], "client_id":claims["aud"], "token_type":"access_token", "exp":claims["exp"]})))
             }))
-            .route("/proofs/{kind}", axum::routing::post(|State(s): State<Arc<FakeState>>, headers: HeaderMap, Path(kind): Path<String>, Json(body): Json<Value>| async move {
+            // Every stream is a new receiver here: it starts with a reset, and then it is ready.
+            .route("/v1/events/stream", get(|State(s): State<Arc<FakeState>>, headers: HeaderMap, Query(q): Query<std::collections::HashMap<String, String>>| async move {
+                assert!(app_auth_ok(&headers));
+                assert_eq!(q["feed"], "sign_outs");
+                if s.feed_down.load(Ordering::SeqCst) { return StatusCode::SERVICE_UNAVAILABLE.into_response(); }
+                let (tx, rx) = mpsc::unbounded_channel::<String>();
+                tx.send("event: reset\ndata: {}\nid: 0\n\nevent: ready\ndata: {}\n\n".to_owned()).unwrap();
+                s.feeds.lock().unwrap().push(tx);
+                let frames = futures::stream::unfold(rx, |mut rx| async move {
+                    let frame = rx.recv().await?;
+                    Some((Ok::<_, std::convert::Infallible>(frame), rx))
+                });
+                axum::body::Body::from_stream(frames).into_response()
+            }))
+            .route("/v1/events/ack", axum::routing::post(|State(s): State<Arc<FakeState>>| async move {
+                s.acknowledged.fetch_add(1, Ordering::SeqCst);
+                Json(json!({}))
+            }))
+            // The token checker reads the keys here.
+            .route("/.well-known/jwks.json", get(|State(s): State<Arc<FakeState>>| async move {
+                Json(s.jwks.read().unwrap().clone())
+            }))
+            .route("/v1/proofs/{kind}", axum::routing::post(|State(s): State<Arc<FakeState>>, headers: HeaderMap, Path(kind): Path<String>, Json(body): Json<Value>| async move {
                 assert!(app_auth_ok(&headers));
                 assert!(headers.contains_key("idempotency-key"));
                 if body["receiving_app"] == "silicon-contacts" {
@@ -189,12 +224,12 @@ impl FakeAccounts {
                     Json(json!({
                         "issuer": ISSUER,
                         "authorization_endpoint": format!("{ISSUER}/authorize"),
-                        "token_endpoint": format!("{me}/oauth/token"),
+                        "token_endpoint": format!("{me}/v1/oauth/token"),
                         "jwks_uri": jwks_uri.unwrap_or_else(|| format!("{me}/keys.json")),
                     }))
                 }),
             )
-            // Not where the client package would look by itself: the document says where.
+            // Not where the client package looks by itself: the document says where.
             .route(
                 "/keys.json",
                 get(|State(s): State<Arc<FakeState>>| async move {
@@ -205,13 +240,13 @@ impl FakeAccounts {
                 }),
             )
             .route(
-                "/accounts/by-id/{id}",
+                "/v1/accounts/by-id/{id}",
                 get(|headers: HeaderMap, Path(id): Path<String>| async move {
                     account_answer(&headers, USERS.iter().copied().find(|u| u.id == id))
                 }),
             )
             .route(
-                "/accounts/{uuid}",
+                "/v1/accounts/{uuid}",
                 get(|headers: HeaderMap, Path(raw): Path<String>| async move {
                     let uuid = Uuid::try_parse(&raw).ok();
                     account_answer(
@@ -220,9 +255,18 @@ impl FakeAccounts {
                     )
                 }),
             )
-            .route("/apps/silicon-stream/users", get(|headers: HeaderMap| async move {
+            .route("/v1/apps/silicon-stream/users", get(|headers: HeaderMap| async move {
                 assert!(app_auth_ok(&headers)); Json(json!({"items":[]}))
             }))
+            // The stream of sign-outs stays open. Nothing else does, because many tests run at once
+            // and macOS allows a program 256 open files by default.
+            .layer(axum::middleware::map_response(
+                |mut answer: axum::response::Response| async move {
+                    let close = axum::http::HeaderValue::from_static("close");
+                    answer.headers_mut().insert("connection", close);
+                    answer
+                },
+            ))
             .with_state(state.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -255,6 +299,36 @@ impl FakeAccounts {
     /// Makes introspection answer 503.
     pub fn introspection_down(&self, down: bool) {
         self.state.introspection_down.store(down, Ordering::SeqCst);
+    }
+
+    /// Ends the sign-ins of `user`, and says so to everybody who listens.
+    pub fn sign_out(&self, user: &User) {
+        self.state.signed_out.lock().unwrap().push(user.uuid);
+        let data = json!({"account_uuid": user.uuid});
+        let event = format!("event: signed_out\ndata: {data}\nid: 1\n\n");
+        let feeds = self.state.feeds.lock().unwrap();
+        for feed in feeds.iter() {
+            let _ = feed.send(event.clone());
+        }
+    }
+
+    /// Breaks the streams that tell about sign-outs, and refuses new ones.
+    pub fn feed_down(&self, down: bool) {
+        self.state.feed_down.store(down, Ordering::SeqCst);
+        if down {
+            self.state.feeds.lock().unwrap().clear();
+        }
+    }
+
+    /// Waits until the server hears about sign-outs, which begins with the first token it checks.
+    pub async fn heard(&self) {
+        for _ in 0..500 {
+            if self.state.acknowledged.load(Ordering::SeqCst) > 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the server does not listen for sign-outs");
     }
 
     pub fn proofs(&self) -> Vec<Value> {
@@ -695,7 +769,7 @@ impl TestServer {
         let (status, value) = self
             .api(
                 reqwest::Method::POST,
-                "/rooms",
+                "/v1/rooms",
                 Some(&self.token(owner)),
                 Some(body),
             )
@@ -704,7 +778,7 @@ impl TestServer {
         serde_json::from_value(value).unwrap()
     }
 
-    /// `POST /rooms/{room}/send` with a raw body.
+    /// `POST /v1/rooms/{room}/send` with a raw body.
     pub async fn http_send(
         &self,
         user: &User,
@@ -715,7 +789,7 @@ impl TestServer {
     ) -> (StatusCode, Value) {
         let mut req = self
             .http
-            .post(format!("{}/rooms/{room}/send?{query}", self.base))
+            .post(format!("{}/v1/rooms/{room}/send?{query}", self.base))
             .bearer_auth(self.token(user))
             .body(body);
         if let Some(ct) = content_type {
@@ -740,17 +814,24 @@ impl TestServer {
 
     /// A client that speaks this protocol.
     pub fn quic_client_config_for(&self, alpn: &[u8]) -> quinn::ClientConfig {
+        self.quic_client_config_with(rustls::crypto::aws_lc_rs::default_provider(), alpn)
+    }
+
+    /// The same with this cryptography.
+    pub fn quic_client_config_with(
+        &self,
+        provider: rustls::crypto::CryptoProvider,
+        alpn: &[u8],
+    ) -> quinn::ClientConfig {
         let mut roots = rustls::RootCertStore::empty();
         for cert in CertificateDer::pem_slice_iter(self.cert_pem.as_bytes()) {
             roots.add(cert.unwrap()).unwrap();
         }
-        let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
         tls.alpn_protocols = vec![alpn.to_vec()];
         let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
         quinn::ClientConfig::new(Arc::new(crypto))
@@ -819,7 +900,7 @@ impl TestServer {
 
     pub async fn ws_hello(&self, token: &str, path_room: Uuid, hello_room: Uuid) -> WsPeer {
         let url = format!(
-            "ws://{}/rooms/{path_room}/ws",
+            "ws://{}/v1/rooms/{path_room}/ws",
             self.base.trim_start_matches("http://")
         );
         let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();

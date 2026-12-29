@@ -37,11 +37,11 @@ export async function call<T>(method: string, path: string, body?: unknown, retr
   return json as T;
 }
 
-export const listRooms = () => call<{ rooms: Room[] }>("GET", "/rooms?include=shared").then(list => list.rooms);
-export const createRoom = (room: { name?: string; join?: RuleSpec; send?: RuleSpec; organization?: OrganizationRoom }) => call<Room>("POST", "/rooms", room);
+export const listRooms = () => call<{ rooms: Room[] }>("GET", "/v1/rooms?include=shared").then(list => list.rooms);
+export const createRoom = (room: { name?: string; join?: RuleSpec; send?: RuleSpec; organization?: OrganizationRoom }) => call<Room>("POST", "/v1/rooms", room);
 export const updateRoom = (id: string, change: { name?: string; join?: RuleSpec; send?: RuleSpec; organization?: OrganizationRoom }) =>
-  call<Room>("PATCH", `/rooms/${encodeURIComponent(id)}`, change);
-export const deleteRoom = (id: string) => call<void>("DELETE", `/rooms/${encodeURIComponent(id)}`);
+  call<Room>("PATCH", `/v1/rooms/${encodeURIComponent(id)}`, change);
+export const deleteRoom = (id: string) => call<void>("DELETE", `/v1/rooms/${encodeURIComponent(id)}`);
 
 export interface InviteRequest {
   request_id: string;
@@ -54,6 +54,6 @@ export interface InviteReceipt {
   request_id: string;
   notification: { id?: string; status?: string; silent?: boolean; recipients?: { recipient: string; error?: {code: string}; notification?: {status?: string} }[] };
 }
-export const notificationInfo = () => call<{ enabled: boolean; app_id: string; ting_api_url: string | null }>("GET", "/notifications");
-export const enableNotifications = () => call<unknown>("POST", "/notifications/enable", {});
-export const inviteToRoom = (room: string, request: InviteRequest) => call<InviteReceipt>("POST", `/rooms/${encodeURIComponent(room)}/invitations`, request);
+export const notificationInfo = () => call<{ enabled: boolean; app_id: string; ting_api_url: string | null }>("GET", "/v1/notifications");
+export const enableNotifications = () => call<unknown>("POST", "/v1/notifications/enable", {});
+export const inviteToRoom = (room: string, request: InviteRequest) => call<InviteReceipt>("POST", `/v1/rooms/${encodeURIComponent(room)}/invitations`, request);

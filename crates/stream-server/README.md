@@ -1,6 +1,6 @@
 # silicon-stream-server: the backend
 
-Last updated: 2026-12-26
+Last updated: 2026-12-29
 
 ## What this is
 
@@ -14,14 +14,15 @@ The CLI, the Rust package, the website and any app or Interface with a Stream ac
 - **Live sessions:** over QUIC (Rust) or WebSocket (browsers), described in
   [docs/PROTOCOL.md](../../docs/PROTOCOL.md).
 
-The running server also serves these three at `/openapi.json`, `/interface.md` and `/protocol.md`.
+The running server also serves these three at `/openapi.json`, `/v1/interface.md` and `/v1/protocol.md`.
 
 ## How it works
 
 1. `main.rs` reads the settings (`config.rs`). `server.rs` connects to Postgres and opens two
    listeners: TCP for HTTP and WebSocket, UDP for QUIC (not with `STREAM_QUIC=off`).
 2. A client connects (`ws.rs` or `quic.rs`) and must send `hello` with its access token and a room id.
-3. `accounts.rs` checks the token's signature, then asks Silicon Accounts whether it is still active.
+3. `accounts.rs` checks the token's signature, then asks Silicon Accounts whether it is still active,
+   once per token. Silicon Accounts tells the server about sign-outs by itself.
 4. `session.rs` checks that the account may join (`rooms.rs`; `organizations.rs` for rooms that belong
    to an organization) and answers `welcome`. If another copy runs the room, the connection is passed
    on to that copy.
@@ -62,7 +63,8 @@ export STREAM_TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:5432/postgres
 ```
 
 The env file needs `SILICON_ACCOUNTS_BACKEND_URL` and `ACCOUNTS_APP_SECRET`: see
-[Run it locally](../../README.md#run-it-locally). The live server is set up in [deploy/](../../deploy/README.md).
+[Run it locally](../../README.md#run-it-locally). The live server runs in pods: see
+[deploy/pods/](../../deploy/pods/README.md).
 
 ## Settings and addresses
 
@@ -93,10 +95,11 @@ only in the memory of the room's home.
 
 ## Things that surprise people
 
-- **It needs Silicon Accounts to let anyone in.** It asks Accounts about each token and remembers a yes for
-  30 seconds. Live sessions are checked every minute. A token that was revoked early can still work for 30
-  seconds, and a live session for 90. If Accounts does not answer, new tokens are refused, but live sessions
-  go on until their token expires.
+- **It needs Silicon Accounts to let anyone in.** It asks Accounts about each token once. After
+  that it relies on Accounts to tell it about sign-outs, which normally takes a second. While that
+  connection is down, an answer is used for three minutes, so a token that was revoked early can still
+  work for that long. Live sessions are checked every minute, so they end up to a minute later. If Accounts
+  does not answer, new tokens are refused with 503, but live sessions go on until their token expires.
 - **When it stops, everyone has to connect again.** With a second copy it first waits until open tracks
   are closed, up to ten minutes. Alone it says goodbye at once.
 - **Without Postgres, rooms stand still** after some seconds, because nobody can say whose room it is.

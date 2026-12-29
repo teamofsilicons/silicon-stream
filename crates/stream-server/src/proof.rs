@@ -6,7 +6,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ring::hmac;
+use aws_lc_rs::hmac;
 use uuid::Uuid;
 
 /// The header a passed-on HTTP request or WebSocket upgrade carries.
@@ -211,10 +211,10 @@ mod tests {
     #[test]
     fn a_header_is_good_for_one_request_to_one_copy() {
         let (from, to) = (Uuid::from_u128(1), Uuid::from_u128(2));
-        let header = secret(A).header(from, to, "POST", "/rooms/x/send?track=a");
+        let header = secret(A).header(from, to, "POST", "/v1/rooms/x/send?track=a");
         let good =
             |s: &CopySecret, h: &str, me, method, path| s.accepts_header(h, me, method, path);
-        let path = "/rooms/x/send?track=a";
+        let path = "/v1/rooms/x/send?track=a";
         assert!(good(&secret(A), &header, to, "POST", path));
         assert!(!header.contains(A));
         assert!(
@@ -230,7 +230,7 @@ mod tests {
             "another method"
         );
         assert!(
-            !good(&secret(A), &header, to, "POST", "/rooms/y"),
+            !good(&secret(A), &header, to, "POST", "/v1/rooms/y"),
             "another path"
         );
         assert!(!good(&secret(A), "1", to, "POST", path));

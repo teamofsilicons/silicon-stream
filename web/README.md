@@ -1,6 +1,6 @@
 # Silicon Stream web
 
-Last updated: 2026-12-26
+Last updated: 2026-12-29
 
 ## What this is
 
@@ -61,7 +61,7 @@ wrong.
 |---|---|
 | `APP_ID` | Stream's app id at Silicon Accounts |
 | `APP_SECRET` | That app's secret (secret, server only) |
-| `SESSION_SECRET` | At least 32 random bytes that encrypt the cookies (secret) |
+| `SESSION_SECRET` | At least 32 random bytes that encrypt the cookies and keep renewals safe when two copies of the site run (secret, the same in every copy) |
 | `SILICON_STREAM_URL` | This site's own address. Accounts returns to `{SILICON_STREAM_URL}/auth/callback` |
 | `SILICON_STREAM_BACKEND_URL` | Optional: the Stream backend, called by the browser |
 | `SILICON_ACCOUNTS_BACKEND_URL` | Optional: the Accounts backend, called by this site's server |

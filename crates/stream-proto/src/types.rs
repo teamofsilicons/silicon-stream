@@ -80,7 +80,7 @@ pub enum Via {
     Quic,
     /// A WebSocket.
     Ws,
-    /// The virtual session behind `POST /rooms/{room}/send`.
+    /// The virtual session behind `POST /v1/rooms/{room}/send`.
     Http,
     /// A transport this version does not know (never sent by this version).
     #[serde(other)]
@@ -110,7 +110,7 @@ impl fmt::Display for Via {
 /// `content_type` is always present (`null` when none).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrackInfo {
-    /// Server-assigned id, unique within the room for the server's lifetime.
+    /// Server-assigned id. The room does not use it again while anybody is in it.
     pub id: u32,
     /// Track name (`[A-Za-z0-9._-]{1,64}`), e.g. `audio`, `chat`.
     pub name: String,
@@ -175,7 +175,7 @@ impl Default for Limits {
     }
 }
 
-/// Server-wide limits in `GET /meta`.
+/// Server-wide limits in `GET /v1/meta`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerLimits {
     /// Largest frame payload.
@@ -184,7 +184,7 @@ pub struct ServerLimits {
     pub max_tracks_per_session: u32,
     /// Most sessions per room.
     pub max_members: u32,
-    /// Most rooms one account may own.
+    /// Most rooms one account or organization may own.
     pub max_rooms_per_owner: u32,
 }
 
@@ -228,17 +228,17 @@ fn enabled() -> bool {
     true
 }
 
-/// `GET /meta`:
+/// `GET /v1/meta`:
 /// `{"app_id":"silicon-stream","version","quic":{host,port,alpn,enabled},"ws_path","accounts_url","limits"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Meta {
-    /// Always `stream`.
+    /// Stream's app id at Silicon Accounts, `silicon-stream`.
     pub app_id: String,
     /// Server version.
     pub version: String,
     /// QUIC endpoint.
     pub quic: QuicInfo,
-    /// WebSocket path template, `/rooms/{room}/ws`.
+    /// WebSocket path template, `/v1/rooms/{room}/ws`.
     pub ws_path: String,
     /// The Silicon Accounts tokens must come from: its service address, where to sign in with
     /// the API and refresh.
@@ -264,7 +264,7 @@ pub struct OrganizationRoom {
     pub teams: std::collections::BTreeMap<String, TeamAccess>,
 }
 
-/// A room: `{"id","name","owner","join","send","created_at","updated_at","live"}`.
+/// A room: `{"id","name","organization"?,"owner","join","send","created_at","updated_at","live"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Room {
     /// UUIDv7.
@@ -286,13 +286,13 @@ pub struct Room {
     /// Last configuration change (RFC 3339).
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
-    /// Live state: counts in lists, full arrays in `GET /rooms/{room}`.
+    /// Live state: counts in lists, full arrays in `GET /v1/rooms/{room}`.
     pub live: RoomLive,
 }
 
 /// A room's live state. JSON is untagged: `{"members":2,"tracks":1}` (counts, in lists,
 /// create/update replies and `welcome`) or `{"members":[Member],"tracks":[TrackInfo]}`
-/// (full, in `GET /rooms/{room}`).
+/// (full, in `GET /v1/rooms/{room}`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum RoomLive {
@@ -330,14 +330,14 @@ impl RoomLive {
     }
 }
 
-/// `GET /rooms`: `{"rooms":[Room]}`.
+/// `GET /v1/rooms`: `{"rooms":[Room]}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomList {
     /// Rooms owned by the caller, then (with `?include=shared`) the rooms shared with it.
     pub rooms: Vec<Room>,
 }
 
-/// `POST /rooms` body: `{"name"?, "join"?, "send"?}`; absent fields take the defaults
+/// `POST /v1/rooms` body: `{"name"?, "join"?, "send"?}`; absent fields take the defaults
 /// (`name` `""`, `join` owner only, `send` everyone).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateRoom {
@@ -352,7 +352,7 @@ pub struct CreateRoom {
     pub send: Option<RuleSpec>,
 }
 
-/// `PATCH /rooms/{room}` body: `{"name"?, "join"?, "send"?}`; absent fields stay as they
+/// `PATCH /v1/rooms/{room}` body: `{"name"?, "join"?, "send"?}`; absent fields stay as they
 /// are. Applied live.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateRoom {
@@ -367,7 +367,7 @@ pub struct UpdateRoom {
     pub send: Option<RuleSpec>,
 }
 
-/// `202` reply of `POST /rooms/{room}/send`: `{"delivered_to","track"}`.
+/// `202` reply of `POST /v1/rooms/{room}/send`: `{"delivered_to","track"}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendReceipt {
     /// Listener sessions the frame was queued for.
@@ -660,7 +660,7 @@ mod tests {
             json!({
                 "app_id": "silicon-stream", "version": "0.1.0",
                 "quic": {"host": "localhost", "port": 8781, "alpn": "silicon-stream/1", "enabled": true},
-                "ws_path": "/rooms/{room}/ws",
+                "ws_path": "/v1/rooms/{room}/ws",
                 "accounts_url": "https://backend.accounts.teamofsilicons.com",
                 "limits": {"max_frame_bytes": 1048576, "max_tracks_per_session": 32, "max_members": 256, "max_rooms_per_owner": 200}
             }),

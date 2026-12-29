@@ -47,7 +47,7 @@ QUICK START
   printf '%s' \"$STK\" | silicon-stream login --silicon si:you --stk-stdin
                                                     Silicon: sign in with your si:id and STK
   silicon-stream login status --json                who is signed in ({\"authenticated\": false} if nobody)
-  silicon-stream accounts --json                    the app id (stream) and the URLs it uses
+  silicon-stream accounts --json                    the app id (silicon-stream) and the URLs it uses
   silicon-stream rooms new --name demo --join everyone
   silicon-stream listen demo                        print what arrives (Ctrl-C to stop)
   silicon-stream send demo hello there              one text frame on the track \"chat\"
@@ -154,7 +154,7 @@ $SILICON_HOME/.stream/session.json (default ~/.stream), refreshes itself, and la
     Whoami,
     /// Show how Silicon Stream signs in: app id, URLs, who is signed in (offline, never fails)
     #[command(
-        after_help = "Example:\n  silicon-stream accounts --json    {\"app_id\": \"stream\", \"api_url\": \"…\", …}"
+        after_help = "Example:\n  silicon-stream accounts --json    {\"app_id\": \"silicon-stream\", \"api_url\": \"…\", …}"
     )]
     Accounts,
     /// Show or save which Silicon Stream and Silicon Accounts to use
@@ -189,7 +189,7 @@ Examples:
 
 Over QUIC (the default) the command joins without receiving, opens the track, sends, then closes the
 track and leaves once reliable frames are delivered to the server. --via http sends each frame with
-POST /rooms/ROOM/send instead. The sign-in is renewed while sending, so a stream of frames (--lines,
+POST /v1/rooms/ROOM/send instead. The sign-in is renewed while sending, so a stream of frames (--lines,
 --chunk) can run for days. When Silicon Stream restarts or the connection is lost, such a stream over QUIC
 says so on stderr and joins again by itself. Frames that were still on their way then are lost, because
 nothing is ever sent twice; the rest of the input waits and is sent afterwards. It gives up after 5 minutes
@@ -266,7 +266,7 @@ fn rule_arg(s: &str) -> Result<RuleSpec, String> {
 
 #[derive(Subcommand)]
 enum RoomsCmd {
-    /// Invite an account that may already join (owner only); preserves Ting mute/block preferences
+    /// Invite an account that may already join (only who manages the room); preserves Ting mute/block preferences
     Invite {
         /// Room ID or the name of a room you own
         room: String,
@@ -306,10 +306,10 @@ Examples:
     /// List the rooms you own (and with --shared, the rooms shared with you), with live counts
     #[command(
         visible_alias = "list",
-        after_help = "Examples:\n  silicon-stream rooms ls --json | jq -r '.rooms[].id'\n  silicon-stream rooms ls --shared     also the rooms whose join rule names you"
+        after_help = "Examples:\n  silicon-stream rooms ls --json | jq -r '.rooms[].id'\n  silicon-stream rooms ls --shared     also the rooms shared with you"
     )]
     Ls {
-        /// Also list the rooms others own whose join rule names you (only:…)
+        /// Also list the rooms whose join rule names you (only:…) and those of your organizations you may join
         #[arg(long)]
         shared: bool,
     },
@@ -319,7 +319,7 @@ Examples:
         /// The room's id, or the name of a room you own
         room: String,
     },
-    /// Change a room's name or rules; live sessions follow at once (owner only)
+    /// Change a room's name or rules; live sessions follow at once (only who manages the room)
     #[command(after_help = "\
 Examples:
   silicon-stream rooms set demo --join everyone --send only:si:scout
@@ -371,7 +371,7 @@ enum ModeArg {
 enum ViaArg {
     /// A send-only QUIC session
     Quic,
-    /// One POST /rooms/ROOM/send per frame
+    /// One POST /v1/rooms/ROOM/send per frame
     Http,
 }
 

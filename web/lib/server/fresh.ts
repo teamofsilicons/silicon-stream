@@ -1,6 +1,6 @@
 /**
- * "Give me a session whose access token is good for a while": the one decision proxy.ts (page loads), /auth/refresh (the
- * browser's session keeper) and /api/* make before using a session, each with its own lead time (REFRESH_AHEAD).
+ * "Give me a session whose access token is good for a while": the one decision proxy.ts (page loads) and POST /auth/token
+ * (the browser's access token) make before using a session, each with its own lead time (REFRESH_AHEAD).
  * Refreshing goes through the single-flight refresh in tokens.ts.
  */
 import { REFRESH_AHEAD, type StoredSession } from "./session";
@@ -20,7 +20,8 @@ export async function freshSession(session: StoredSession | null, ahead: keyof t
   const result = await refreshSession(session, headers);
   if (result.ok) return { kind: "fresh", session: result.session, rotated: true };
   if (result.error === "accounts_unreachable") return { kind: "unavailable", status: 502, code: "accounts_unreachable", message: result.description };
-  if (signInEnded(result)) return { kind: "signed_out", message: `Your sign-in ended: ${result.description}`, clear: true };
+  // Superseded: this request came with an old cookie, and the browser may hold the newer one already. Leave that alone.
+  if (signInEnded(result)) return { kind: "signed_out", message: `Your sign-in ended: ${result.description}`, clear: result.error !== "refresh_superseded" };
   // A token that is still valid keeps working while Silicon Accounts has a moment.
   if (session.ae > now + 5_000) return { kind: "fresh", session, rotated: false };
   return { kind: "unavailable", status: 503, code: "refresh_failed", message: `Refreshing the sign-in failed: ${result.description}` };

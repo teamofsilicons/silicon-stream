@@ -36,7 +36,7 @@ while let Some(event) = session.next_event().await {
 ## How it works
 
 1. `StreamClient` (`src/client.rs`) makes the HTTP calls: rooms, `me`, invitations, `send_http`.
-2. `join` asks the server for its QUIC address (`GET /meta`), connects, sends `hello` with the token
+2. `join` asks the server for its QUIC address (`GET /v1/meta`), connects, sends `hello` with the token
    and waits for `welcome` (`src/session.rs`).
 3. Background tasks (`src/tasks.rs`) read from the connection and put events in a queue
    (`src/event.rs`). Your app takes them out with `next_event`.
