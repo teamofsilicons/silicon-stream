@@ -48,8 +48,9 @@ pnpm build && pnpm test:invitations
 real invitations. Run `pnpm exec playwright install chromium --only-shell` once before it. Its
 screenshots go to `../.dev/invitation-browser/`.
 
-**Going live:** Vercel project `silicon-stream-web`, with `vercel deploy --prod` from this folder.
-Merging to `main` does not update the site.
+**Going live:** Vercel (project `silicon-stream-web`) builds the branch `website` and puts it live. The run of a merge to
+`main` moves that branch once the new backend is ready, and moves it back if the backend then fails its 15-minute watch.
+Nobody pushes to `website` by hand.
 
 ## Settings and addresses
 
