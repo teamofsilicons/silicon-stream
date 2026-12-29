@@ -1,9 +1,13 @@
 # Runs every check of this repository. It only reads the code: it holds no secret and deploys nothing.
 name: ci
 
-# For now, a person starts these checks by hand. `pull_request` and `push` to `main` get switched on later.
-# Both inputs are empty then, and every job runs in full.
+# For every pull request into staging and every push to it: both inputs are empty then, and every job runs in full.
+# main takes only a commit that passed there. By hand, a person can run one part.
 on:
+  pull_request:
+    branches: [staging]
+  push:
+    branches: [staging]
   workflow_dispatch:
     inputs:
       part:
@@ -19,9 +23,9 @@ on:
 permissions:
   contents: read
 
-# A new run on a branch cancels that branch's older run of the same part. Runs on main always finish.
+# A new run on a branch cancels that branch's older run of the same part.
 concurrency:
-  group: ci-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}-${{ inputs.part }}
+  group: ci-${{ github.ref }}-${{ inputs.part }}
   cancel-in-progress: true
 
 env:
@@ -43,7 +47,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/staging' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
@@ -65,7 +69,7 @@ jobs:
           toolchain: "1.101"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/staging' }}
       - run: cargo test --workspace --locked
 
   web:
@@ -132,5 +136,5 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: demos/codex-live
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/staging' }}
       - run: cargo check --locked

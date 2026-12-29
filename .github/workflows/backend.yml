@@ -12,7 +12,8 @@ permissions: {}
 # On staging the shared deploy workflow builds, tests and stores the image. On main it brings that image live, only when
 # SILICON_DEPLOYS=on.
 concurrency:
-  group: backend-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  # staging has a queue of its own. In one with main, a push to staging would throw a waiting release away.
+  group: backend-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -31,3 +32,15 @@ jobs:
     uses: teamofsilicons/silicon-infrastructure/.github/workflows/deploy.yml@main
     secrets:
       aws_account: ${{ secrets.SILICON_AWS_ACCOUNT }}
+
+  # It waits by itself until the new server is ready, and takes the website back if the server then fails.
+  website:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      actions: read
+      contents: write # moves the branch `website`, and nothing else
+      deployments: read
+    uses: teamofsilicons/silicon-infrastructure/.github/workflows/release-website.yml@main
+    with:
+      paths: web # everything the build reads
+      address: https://stream.teamofsilicons.com
