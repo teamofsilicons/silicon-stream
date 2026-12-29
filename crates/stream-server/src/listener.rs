@@ -11,7 +11,9 @@
 //! - An answer can come before the whole request was read (401, 413 and others). The rest is
 //!   then read and thrown away before the connection is closed, up to a limit: closing with
 //!   unread data resets the connection, and a client that is still writing loses its answer.
-//! - On shutdown, accepting stops and open connections finish the request they are serving.
+//! - On shutdown, accepting stops and open connections finish the request they are serving. So do
+//!   those the system has connected already but nobody has accepted yet: closing the listener
+//!   would reset them, and their requests would be lost.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +29,7 @@ use silicon_stream_proto::{ApiError, ApiErrorBody, codes};
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::hub::Hub;
@@ -36,6 +39,9 @@ const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 /// How much is read, and how long, from a client that has its answer and still sends.
 const REST_BYTES: usize = 2 * 1024 * 1024;
 const REST_TIME: Duration = Duration::from_secs(2);
+/// How long a connection without any request yet may still send its first one when the server
+/// stops. It follows right behind the connecting; hyper would close such a connection at once.
+const FIRST_REQUEST: Duration = Duration::from_millis(250);
 
 /// With every request: whether its connection was answered before the whole request was read.
 #[derive(Clone, Default)]
@@ -53,37 +59,41 @@ impl Unread {
 
 /// Serves `app` on `listener` until shutdown, then waits for open connections to finish.
 pub async fn serve(hub: Arc<Hub>, listener: TcpListener, app: Router) {
-    let max = hub.config.max_http_connections;
+    let (max, head) = (
+        hub.config.max_http_connections,
+        hub.config.http_header_timeout,
+    );
+    serve_until(hub.shutdown.clone(), max, head, listener, app).await;
+}
+
+async fn serve_until(
+    stop: CancellationToken,
+    max: u32,
+    header_timeout: Duration,
+    listener: TcpListener,
+    app: Router,
+) {
     let slots = Arc::new(Semaphore::new(max as usize));
     let mut builder = http1::Builder::new();
     builder
         .timer(TokioTimer::new())
-        .header_read_timeout(hub.config.http_header_timeout);
+        .header_read_timeout(header_timeout);
     let connections = TaskTracker::new();
-    let stop = hub.shutdown.clone();
-    loop {
-        let tcp = tokio::select! {
-            () = stop.cancelled() => break,
-            accepted = listener.accept() => match accepted {
-                Ok((tcp, _)) => tcp,
-                Err(e) => {
-                    tracing::debug!(error = %e, "accepting an HTTP connection failed");
-                    tokio::time::sleep(ACCEPT_BACKOFF).await;
-                    continue;
-                }
-            },
-        };
+    let start = |tcp: TcpStream| {
         let Ok(slot) = slots.clone().try_acquire_owned() else {
             tracing::debug!("HTTP connection limit reached: connection refused");
             busy(&tcp, max);
-            continue;
+            return;
         };
         let _ = tcp.set_nodelay(true);
         let unread = Unread::default();
+        let asked = CancellationToken::new();
         let service = {
             let app = TowerToHyperService::new(app.clone());
             let unread = unread.clone();
+            let asked = asked.clone();
             service_fn(move |mut request: hyper::Request<Incoming>| {
+                asked.cancel();
                 request.extensions_mut().insert(unread.clone());
                 app.call(request)
             })
@@ -93,9 +103,15 @@ pub async fn serve(hub: Arc<Hub>, listener: TcpListener, app: Router) {
             .with_upgrades();
         let stop = stop.clone();
         connections.spawn(async move {
+            let stopping = async {
+                stop.cancelled().await;
+                let _ = tokio::time::timeout(FIRST_REQUEST, asked.cancelled()).await;
+            };
             let served = tokio::select! {
+                // First the connection: a request that is here already is read, and then answered.
+                biased;
                 served = &mut conn => served,
-                () = stop.cancelled() => {
+                () = stopping => {
                     Pin::new(&mut conn).graceful_shutdown();
                     (&mut conn).await
                 }
@@ -111,11 +127,44 @@ pub async fn serve(hub: Arc<Hub>, listener: TcpListener, app: Router) {
             }
             drop(slot);
         });
+    };
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => break,
+            accepted = listener.accept() => match accepted {
+                Ok((tcp, _)) => start(tcp),
+                Err(e) => {
+                    tracing::debug!(error = %e, "accepting an HTTP connection failed");
+                    tokio::time::sleep(ACCEPT_BACKOFF).await;
+                }
+            },
+        }
+    }
+    for tcp in waiting(listener) {
+        start(tcp);
     }
     // New connections are refused from now on, and do not wait for an answer.
-    drop(listener);
     connections.close();
     connections.wait().await;
+}
+
+/// Closes the listener, and gives the connections that were waiting at that moment. It asks the
+/// system itself: Tokio knows of a new connection only a moment later.
+fn waiting(listener: TcpListener) -> Vec<TcpStream> {
+    let mut found = Vec::new();
+    match listener.into_std() {
+        Ok(listener) => {
+            while let Ok((tcp, _)) = listener.accept() {
+                if tcp.set_nonblocking(true).is_ok()
+                    && let Ok(tcp) = TcpStream::from_std(tcp)
+                {
+                    found.push(tcp);
+                }
+            }
+        }
+        Err(e) => tracing::debug!(error = %e, "the last HTTP connections could not be accepted"),
+    }
+    found
 }
 
 /// Reads what a client still sends after its answer, until it hangs up.
@@ -146,4 +195,53 @@ fn busy(tcp: &TcpStream, max: u32) {
         body.len()
     );
     let _ = tcp.try_write(response.as_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+
+    /// Whoever was connected when the server stopped still gets an answer, and is not reset.
+    #[tokio::test]
+    async fn connections_waiting_when_it_stops_are_answered() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut clients = Vec::new();
+        for _ in 0..50 {
+            let mut tcp = TcpStream::connect(address).await.unwrap();
+            tcp.write_all(b"GET / HTTP/1.1\r\nHost: test\r\n\r\n")
+                .await
+                .unwrap();
+            clients.push(tcp);
+        }
+        let stop = CancellationToken::new();
+        stop.cancel();
+        let app = Router::new().route("/", axum::routing::get(|| async { "here" }));
+        let limit = Duration::from_secs(5);
+        tokio::time::timeout(limit * 2, serve_until(stop, 100, limit, listener, app))
+            .await
+            .expect("the server did not stop");
+        for mut tcp in clients {
+            let mut answer = String::new();
+            tcp.read_to_string(&mut answer).await.expect("an answer");
+            assert!(answer.ends_with("here"), "{answer}");
+        }
+        assert!(TcpStream::connect(address).await.is_err());
+    }
+
+    /// Nobody can keep the server from stopping by connecting and saying nothing.
+    #[tokio::test]
+    async fn a_silent_connection_holds_nothing_up() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _silent = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let stop = CancellationToken::new();
+        stop.cancel();
+        let serving = serve_until(stop, 100, Duration::from_secs(60), listener, Router::new());
+        tokio::time::timeout(FIRST_REQUEST * 8, serving)
+            .await
+            .expect("a silent connection held the server up");
+    }
 }
